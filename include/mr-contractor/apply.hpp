@@ -66,7 +66,7 @@ namespace mr::detail {
         return std::get<InputT>(*task._object.get());
       };
 
-      auto nested_task = apply(stage, std::move(getter));
+      auto nested_task = mr::apply(stage, std::move(getter));
 
       FunctionWrapper<OutputT(void)> callable =
         [nt = std::move(nested_task)]() {
@@ -87,7 +87,7 @@ namespace mr::detail {
         return std::get<I>(*task._input);
       };
 
-      auto nested_task = apply(stage, std::move(getter));
+      auto nested_task = mr::apply(stage, std::move(getter));
 
       FunctionWrapper<OutputT(void)> callable =
         [nt = std::move(nested_task) ]() {
@@ -110,7 +110,7 @@ namespace mr::detail {
         return std::get<InputT>(*task._object.get());
       };
 
-      auto nested_task = apply(stage.get(), std::move(getter));
+      auto nested_task = mr::apply(stage.get(), std::move(getter));
       FunctionWrapper<OutputT(void)> callable =
         [nt = std::move(nested_task)]() {
           nt->execute();
@@ -132,7 +132,7 @@ namespace mr::detail {
         return std::get<I>(*task._input);
       };
 
-      auto nested_task = apply(stage.get(), std::move(getter));
+      auto nested_task = mr::apply(stage.get(), std::move(getter));
       FunctionWrapper<OutputT(void)> callable =
         [nt = std::move(nested_task)]() {
           nt->execute();

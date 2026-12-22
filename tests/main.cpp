@@ -94,7 +94,7 @@ TEST(CompositeTest, Decomposition) {
     }
   };
 
-  auto result = apply(task, 5)->execute().result();
+  auto result = mr::apply(task, 5)->execute().result();
   EXPECT_EQ(result, "6 @ 5.000000"s);
 }
 
@@ -118,10 +118,10 @@ TEST(ReferenceTest, Sequence) {
   EXPECT_EQ(lambda_res, 47);
 
   // test using subsequence
-  auto subres = apply(seq1, 0)->execute().result();
+  auto subres = mr::apply(seq1, 0)->execute().result();
   EXPECT_EQ(subres, 0 + 47);
 
-  auto result = apply(task, 0)->execute().result();
+  auto result = mr::apply(task, 0)->execute().result();
   EXPECT_EQ(result, 0 + 47 + 102 + 30 + 10);
 }
 
@@ -188,7 +188,7 @@ bool wait_until(Predicate &&predicate, std::chrono::milliseconds timeout = std::
 
 TEST(ReloadableTest, InitialObjectVisibleInFrame) {
   auto load = Sequence { [](int version) { return version; } };
-  Reloadable<int> asset(apply(load, 7));
+  Reloadable<int> asset(mr::apply(load, 7));
 
   auto frame = asset.begin_frame();
   EXPECT_EQ(frame.get(), 7);
@@ -197,7 +197,7 @@ TEST(ReloadableTest, InitialObjectVisibleInFrame) {
 TEST(ReloadableTest, ReloadDoesNotChangeOpenFrame) {
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return version.load(); } };
-  Reloadable<int> asset(apply(load, 0));
+  Reloadable<int> asset(mr::apply(load, 0));
 
   auto frame = asset.begin_frame();
   EXPECT_EQ(frame.get(), 1);
@@ -218,7 +218,7 @@ TEST(ReloadableTest, ReloadDoesNotChangeOpenFrame) {
 TEST(ReloadableTest, UpdatePublishesForNextFrame) {
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return version.load(); } };
-  Reloadable<int> asset(apply(load, 0));
+  Reloadable<int> asset(mr::apply(load, 0));
 
   version.store(2);
   asset.reload();
@@ -232,7 +232,7 @@ TEST(ReloadableTest, UpdatePublishesForNextFrame) {
 TEST(ReloadableTest, OverlappedFramesKeepTheirSnapshots) {
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return version.load(); } };
-  Reloadable<int> asset(apply(load, 0));
+  Reloadable<int> asset(mr::apply(load, 0));
 
   auto first = asset.begin_frame();
   auto second = asset.begin_frame();
@@ -255,7 +255,7 @@ TEST(ReloadableTest, RetiredObjectDestroyedAfterObservingFramesEnd) {
   TrackedAsset::alive.store(0);
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return TrackedAsset{version.load()}; } };
-  Reloadable<TrackedAsset> asset(apply(load, 0));
+  Reloadable<TrackedAsset> asset(mr::apply(load, 0));
   EXPECT_EQ(TrackedAsset::alive.load(), 1);
 
   auto first = asset.begin_frame();
@@ -281,7 +281,7 @@ TEST(ReloadableTest, RetiredObjectSurvivesUntilLastObserverEnds) {
   TrackedAsset::alive.store(0);
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return TrackedAsset{version.load()}; } };
-  Reloadable<TrackedAsset> asset(apply(load, 0));
+  Reloadable<TrackedAsset> asset(mr::apply(load, 0));
 
   {
     auto first = asset.begin_frame();
@@ -312,7 +312,7 @@ TEST(ReloadableTest, GetterFailureKeepsPublishedObjectAndAllowsReload) {
   std::atomic<bool> fail{false};
   std::atomic<int> version{1};
   auto load = Sequence { [](int value) { return value; } };
-  Reloadable<int> asset(apply(load, FunctionWrapper<int()>{[&] {
+  Reloadable<int> asset(mr::apply(load, FunctionWrapper<int()>{[&] {
     if (fail.load()) {
       throw std::runtime_error("getter failed");
     }
@@ -352,7 +352,7 @@ TEST(ReloadableTest, GetterFailureKeepsPublishedObjectAndAllowsReload) {
 TEST(ReloadableTest, DeferredUpdatePublishesAfterTwoFailedAttempts) {
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return version.load(); } };
-  Reloadable<int, DeferredUpdate> asset(apply(load, 0));
+  Reloadable<int, DeferredUpdate> asset(mr::apply(load, 0));
 
   auto held = asset.begin_frame();
   version.store(2);
@@ -381,7 +381,7 @@ TEST(ReloadableTest, DeferredUpdatePublishesAfterTwoFailedAttempts) {
 
 TEST(ReloadableTest, ConcurrentFramesReadLiveObject) {
   auto load = Sequence { [](int version) { return version; } };
-  Reloadable<int> asset(apply(load, 11));
+  Reloadable<int> asset(mr::apply(load, 11));
 
   std::atomic<int> failures{0};
   std::vector<std::thread> threads;

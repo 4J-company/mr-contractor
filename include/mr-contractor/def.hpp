@@ -5,6 +5,7 @@
 #include <type_traits>
 #include <variant>
 #include <ranges>
+#include <exception>
 
 #include <mp/mp>
 #include <work_contract/work_contract.h>

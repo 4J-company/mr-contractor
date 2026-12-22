@@ -8,9 +8,10 @@ include(${CMAKE_CURRENT_BINARY_DIR}/cmake/CPM.cmake)
 
 CPMAddPackage("gh:4J-company/work_contract#main")
 
-# The 2025 work_contract headers need two Apple Clang fixes:
-# tree member definitions must use the class template's std::uint64_t, and a
-# dependent select call needs the template keyword. Newer upstream layouts do
+# The 2025 work_contract headers need Apple Clang and libc++ fixes:
+# tree member definitions must use the class template's std::uint64_t, a
+# dependent select call needs the template keyword, and the group header
+# must include <exception> and <vector>. Newer upstream layouts do
 # not ship those files, so the patch is skipped when they are absent.
 # Only rewrite a fetched copy. A developer checkout supplied through
 # CPM_work_contract_SOURCE is left untouched.
@@ -61,6 +62,26 @@ _mr_contractor_patch_fetched_file(
   "${work_contract_SOURCE_DIR}/src/work_contract_group.cpp"
   "available_[subTreeIndex].select<largest_child_selector>"
   "available_[subTreeIndex].template select<largest_child_selector>")
+
+# libc++ declares std::exception_ptr and std::vector without defining them
+# until <exception> and <vector> are included. Apple Clang then rejects the
+# inline std::current_exception() call while compiling this library's tests.
+set(_mr_contractor_work_contract_group
+  "${work_contract_SOURCE_DIR}/include/work_contract/work_contract_group.h")
+if (EXISTS "${_mr_contractor_work_contract_group}")
+  file(READ "${_mr_contractor_work_contract_group}" _mr_contractor_work_contract_group_src)
+  string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_group_src "${_mr_contractor_work_contract_group_src}")
+  if (NOT _mr_contractor_work_contract_group_src MATCHES "#include <exception>")
+    _mr_contractor_patch_fetched_file(
+      "${_mr_contractor_work_contract_group}"
+      "#include <bit>"
+      "#include <bit>\n#include <exception>\n#include <vector>")
+    file(READ "${_mr_contractor_work_contract_group}" _mr_contractor_work_contract_group_check)
+    if (NOT _mr_contractor_work_contract_group_check MATCHES "#include <exception>")
+      message(FATAL_ERROR "Failed to add <exception> and <vector> to work_contract_group.h")
+    endif()
+  endif()
+endif()
 
 CPMAddPackage("gh:4J-company/function47#master")
 
