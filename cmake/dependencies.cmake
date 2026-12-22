@@ -8,38 +8,59 @@ include(${CMAKE_CURRENT_BINARY_DIR}/cmake/CPM.cmake)
 
 CPMAddPackage("gh:4J-company/work_contract#main")
 
-# work_contract declares signal_tree::tree with std::uint64_t, but defines its
-# members with std::size_t. Those are the same type on Linux and 64-bit Windows,
-# and distinct types on Apple platforms, where the definitions then fail to match.
+# The 2025 work_contract headers need two Apple Clang fixes:
+# tree member definitions must use the class template's std::uint64_t, and a
+# dependent select call needs the template keyword. Newer upstream layouts do
+# not ship those files, so the patch is skipped when they are absent.
+# Only rewrite a fetched copy. A developer checkout supplied through
+# CPM_work_contract_SOURCE is left untouched.
+function(_mr_contractor_patch_fetched_file path original replacement)
+  if (NOT EXISTS "${path}")
+    return()
+  endif()
+  file(READ "${path}" _src)
+  string(REPLACE "\r\n" "\n" _src "${_src}")
+  set(_patched "${_src}")
+  string(REPLACE "${original}" "${replacement}" _patched "${_patched}")
+  if (_patched STREQUAL _src)
+    return()
+  endif()
+  if (NOT "${CPM_work_contract_SOURCE}" STREQUAL "")
+    message(FATAL_ERROR "work_contract at ${path} needs an Apple Clang fix; CPM_work_contract_SOURCE checkouts are not modified")
+  endif()
+  file(WRITE "${path}" "${_patched}")
+endfunction()
+
 set(_mr_contractor_work_contract_tree
   "${work_contract_SOURCE_DIR}/include/work_contract/signal_tree/tree.h")
-if (NOT EXISTS "${_mr_contractor_work_contract_tree}")
-  message(FATAL_ERROR "work_contract tree.h was not found at ${_mr_contractor_work_contract_tree}")
+if (EXISTS "${_mr_contractor_work_contract_tree}")
+  file(READ "${_mr_contractor_work_contract_tree}" _mr_contractor_work_contract_tree_src)
+  string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_tree_src "${_mr_contractor_work_contract_tree_src}")
+  if (_mr_contractor_work_contract_tree_src MATCHES "template <std::size_t N>\n(inline|template)")
+    _mr_contractor_patch_fetched_file(
+      "${_mr_contractor_work_contract_tree}"
+      "template <std::size_t N>\ninline std::pair<bool, bool> bcpp::implementation::signal_tree::tree<N>::set"
+      "template <std::uint64_t N>\ninline std::pair<bool, bool> bcpp::implementation::signal_tree::tree<N>::set")
+    _mr_contractor_patch_fetched_file(
+      "${_mr_contractor_work_contract_tree}"
+      "template <std::size_t N>\ninline bool bcpp::implementation::signal_tree::tree<N>::empty"
+      "template <std::uint64_t N>\ninline bool bcpp::implementation::signal_tree::tree<N>::empty")
+    _mr_contractor_patch_fetched_file(
+      "${_mr_contractor_work_contract_tree}"
+      "template <std::size_t N>\ntemplate <template <std::uint64_t, std::uint64_t> class select_function>\ninline auto bcpp::implementation::signal_tree::tree<N>::select"
+      "template <std::uint64_t N>\ntemplate <template <std::uint64_t, std::uint64_t> class select_function>\ninline auto bcpp::implementation::signal_tree::tree<N>::select")
+    file(READ "${_mr_contractor_work_contract_tree}" _mr_contractor_work_contract_tree_check)
+    string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_tree_check "${_mr_contractor_work_contract_tree_check}")
+    if (_mr_contractor_work_contract_tree_check MATCHES "template <std::size_t N>\n(inline|template)")
+      message(FATAL_ERROR "Failed to align work_contract tree member definitions with std::uint64_t")
+    endif()
+  endif()
 endif()
-file(READ "${_mr_contractor_work_contract_tree}" _mr_contractor_work_contract_tree_src)
-string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_tree_src "${_mr_contractor_work_contract_tree_src}")
-set(_mr_contractor_work_contract_tree_patched "${_mr_contractor_work_contract_tree_src}")
-string(REPLACE
-  "template <std::size_t N>\ninline std::pair<bool, bool> bcpp::implementation::signal_tree::tree<N>::set"
-  "template <std::uint64_t N>\ninline std::pair<bool, bool> bcpp::implementation::signal_tree::tree<N>::set"
-  _mr_contractor_work_contract_tree_patched
-  "${_mr_contractor_work_contract_tree_patched}")
-string(REPLACE
-  "template <std::size_t N>\ninline bool bcpp::implementation::signal_tree::tree<N>::empty"
-  "template <std::uint64_t N>\ninline bool bcpp::implementation::signal_tree::tree<N>::empty"
-  _mr_contractor_work_contract_tree_patched
-  "${_mr_contractor_work_contract_tree_patched}")
-string(REPLACE
-  "template <std::size_t N>\ntemplate <template <std::uint64_t, std::uint64_t> class select_function>\ninline auto bcpp::implementation::signal_tree::tree<N>::select"
-  "template <std::uint64_t N>\ntemplate <template <std::uint64_t, std::uint64_t> class select_function>\ninline auto bcpp::implementation::signal_tree::tree<N>::select"
-  _mr_contractor_work_contract_tree_patched
-  "${_mr_contractor_work_contract_tree_patched}")
-if (_mr_contractor_work_contract_tree_patched MATCHES "template <std::size_t N>\n(inline|template)")
-  message(FATAL_ERROR "Failed to align work_contract tree member definitions with std::uint64_t")
-endif()
-if (NOT _mr_contractor_work_contract_tree_patched STREQUAL _mr_contractor_work_contract_tree_src)
-  file(WRITE "${_mr_contractor_work_contract_tree}" "${_mr_contractor_work_contract_tree_patched}")
-endif()
+
+_mr_contractor_patch_fetched_file(
+  "${work_contract_SOURCE_DIR}/src/work_contract_group.cpp"
+  "available_[subTreeIndex].select<largest_child_selector>"
+  "available_[subTreeIndex].template select<largest_child_selector>")
 
 CPMAddPackage("gh:4J-company/function47#master")
 
