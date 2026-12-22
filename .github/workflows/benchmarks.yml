@@ -16,13 +16,13 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
 
     steps:
     - uses: actions/checkout@v3
 
     - name: Configure CMake
-      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DMR_CONTRACTOR_ENABLE_BENCHMARK=ON -DMR_CONTRACTOR_PRESET_BENCHMARK=ON
+      run: cmake -B ${{github.workspace}}/build -DCMAKE_CXX_COMPILER=g++-15 -DCMAKE_C_COMPILER=gcc-15 -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DMR_CONTRACTOR_ENABLE_BENCHMARK=ON -DMR_CONTRACTOR_PRESET_BENCHMARK=ON
 
     - name: Build
       run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}}
