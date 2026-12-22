@@ -1,5 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+#include <vector>
+
 #include <mr-contractor/contractor.hpp>
 
 using namespace std::literals;
@@ -143,4 +148,213 @@ TEST(ReferenceTest, Parallel) {
 
   auto res = mr::apply(external_seq, std::make_tuple(0, 0))->execute().result();
   EXPECT_EQ(res, 0 + 102 + 0 + 47);
+}
+
+namespace {
+
+struct TrackedAsset {
+  static inline std::atomic<int> alive{0};
+
+  int id = 0;
+
+  explicit TrackedAsset(int value) : id(value) { alive.fetch_add(1); }
+  TrackedAsset(const TrackedAsset &other) : id(other.id) { alive.fetch_add(1); }
+  TrackedAsset(TrackedAsset &&other) noexcept : id(other.id) {
+    other.id = -1;
+  }
+  TrackedAsset &operator=(const TrackedAsset &) = delete;
+  TrackedAsset &operator=(TrackedAsset &&) = delete;
+  ~TrackedAsset() {
+    if (id != -1) {
+      alive.fetch_sub(1);
+    }
+  }
+};
+
+template <typename Predicate>
+bool wait_until(Predicate &&predicate, std::chrono::milliseconds timeout = std::chrono::seconds(2)) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (predicate()) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return predicate();
+}
+
+} // namespace
+
+TEST(ReloadableTest, InitialObjectVisibleInFrame) {
+  auto load = Sequence { [](int version) { return version; } };
+  Reloadable<int> asset(apply(load, 7));
+
+  auto frame = asset.begin_frame();
+  EXPECT_EQ(frame.get(), 7);
+}
+
+TEST(ReloadableTest, ReloadDoesNotChangeOpenFrame) {
+  std::atomic<int> version{1};
+  auto load = Sequence { [&](int) { return version.load(); } };
+  Reloadable<int> asset(apply(load, 0));
+
+  auto frame = asset.begin_frame();
+  EXPECT_EQ(frame.get(), 1);
+
+  version.store(2);
+  asset.reload();
+  ASSERT_TRUE(wait_until([&] {
+    asset.update();
+    auto probe = asset.begin_frame();
+    return probe.get() == 2;
+  }));
+
+  EXPECT_EQ(frame.get(), 1);
+  auto next = asset.begin_frame();
+  EXPECT_EQ(next.get(), 2);
+}
+
+TEST(ReloadableTest, UpdatePublishesForNextFrame) {
+  std::atomic<int> version{1};
+  auto load = Sequence { [&](int) { return version.load(); } };
+  Reloadable<int> asset(apply(load, 0));
+
+  version.store(2);
+  asset.reload();
+  ASSERT_TRUE(wait_until([&] {
+    asset.update();
+    auto frame = asset.begin_frame();
+    return frame.get() == 2;
+  }));
+}
+
+TEST(ReloadableTest, OverlappedFramesKeepTheirSnapshots) {
+  std::atomic<int> version{1};
+  auto load = Sequence { [&](int) { return version.load(); } };
+  Reloadable<int> asset(apply(load, 0));
+
+  auto first = asset.begin_frame();
+  auto second = asset.begin_frame();
+  EXPECT_EQ(first.get(), 1);
+  EXPECT_EQ(second.get(), 1);
+
+  version.store(2);
+  asset.reload();
+  ASSERT_TRUE(wait_until([&] {
+    asset.update();
+    auto probe = asset.begin_frame();
+    return probe.get() == 2;
+  }));
+
+  EXPECT_EQ(first.get(), 1);
+  EXPECT_EQ(second.get(), 1);
+}
+
+TEST(ReloadableTest, RetiredObjectDestroyedAfterObservingFramesEnd) {
+  TrackedAsset::alive.store(0);
+  std::atomic<int> version{1};
+  auto load = Sequence { [&](int) { return TrackedAsset{version.load()}; } };
+  Reloadable<TrackedAsset> asset(apply(load, 0));
+  EXPECT_EQ(TrackedAsset::alive.load(), 1);
+
+  auto first = asset.begin_frame();
+  auto second = asset.begin_frame();
+
+  version.store(2);
+  asset.reload();
+  ASSERT_TRUE(wait_until([&] {
+    asset.update();
+    auto probe = asset.begin_frame();
+    return probe.get().id == 2;
+  }));
+
+  EXPECT_EQ(first.get().id, 1);
+  EXPECT_EQ(second.get().id, 1);
+  EXPECT_GE(TrackedAsset::alive.load(), 2);
+
+  // first and second still observe generation 1; the probe frame ended already.
+  EXPECT_EQ(TrackedAsset::alive.load(), 2);
+}
+
+TEST(ReloadableTest, RetiredObjectSurvivesUntilLastObserverEnds) {
+  TrackedAsset::alive.store(0);
+  std::atomic<int> version{1};
+  auto load = Sequence { [&](int) { return TrackedAsset{version.load()}; } };
+
+  {
+    Reloadable<TrackedAsset> asset(apply(load, 0));
+    auto held = asset.begin_frame();
+
+    version.store(2);
+    asset.reload();
+    ASSERT_TRUE(wait_until([&] {
+      asset.update();
+      auto probe = asset.begin_frame();
+      return probe.get().id == 2;
+    }));
+
+    EXPECT_EQ(held.get().id, 1);
+    EXPECT_EQ(TrackedAsset::alive.load(), 2);
+  }
+
+  EXPECT_EQ(TrackedAsset::alive.load(), 0);
+}
+
+TEST(ReloadableTest, DeferredUpdatePublishesAfterTwoFailedAttempts) {
+  std::atomic<int> version{1};
+  std::atomic<int> loads{0};
+  auto load = Sequence { [&](int) {
+    const int current = version.load();
+    loads.fetch_add(1);
+    return current;
+  } };
+  Reloadable<int, DeferredUpdate> asset(apply(load, 0));
+
+  auto held = asset.begin_frame();
+  version.store(2);
+  asset.reload();
+  ASSERT_TRUE(wait_until([&] { return loads.load() >= 2; }));
+  // The waiter stores the finished object immediately after the task returns.
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+  asset.update();
+  {
+    auto frame = asset.begin_frame();
+    EXPECT_EQ(frame.get(), 1);
+  }
+
+  asset.update();
+  {
+    auto frame = asset.begin_frame();
+    EXPECT_EQ(frame.get(), 1);
+  }
+
+  asset.update();
+  {
+    auto frame = asset.begin_frame();
+    EXPECT_EQ(frame.get(), 2);
+  }
+  EXPECT_EQ(held.get(), 1);
+}
+
+TEST(ReloadableTest, ConcurrentFramesReadLiveObject) {
+  auto load = Sequence { [](int version) { return version; } };
+  Reloadable<int> asset(apply(load, 11));
+
+  std::atomic<int> failures{0};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 8; ++i) {
+    threads.emplace_back([&] {
+      for (int n = 0; n < 1000; ++n) {
+        auto frame = asset.begin_frame();
+        if (frame.get() != 11) {
+          failures.fetch_add(1);
+        }
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(failures.load(), 0);
 }
