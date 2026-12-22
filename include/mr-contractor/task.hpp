@@ -101,7 +101,7 @@ namespace mr::detail {
         auto &v = *_object.get();
         auto &r = std::get<ResultT>(v);
 
-        return r;
+        return std::move(r);
       }
     };
 
@@ -159,7 +159,7 @@ namespace mr::detail {
 
       [[nodiscard]] ResultT result() override final {
         ResultT &r = *_object.get();
-        return r;
+        return std::move(r);
       }
     };
 }
