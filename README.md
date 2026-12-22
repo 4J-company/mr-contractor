@@ -62,6 +62,24 @@ auto result = apply(task, 5)->execute()->result();
 // result = "6 @ 5.0"  
 ```  
 
+**4. Hot Reload Across Frames**
+```cpp
+auto load_asset = Sequence {
+  [](int version) { return version; }
+};
+mr::Reloadable<int> asset(mr::apply(load_asset, 1));
+
+asset.reload(); // schedule a rebuild at any time
+
+auto frame = asset.begin_frame();
+const int& current = frame.get(); // stable for this frame
+// ... use current ...
+
+asset.update(); // publish a finished rebuild for later frames
+```
+
+See `docs/rcu-vs-hazard-pointers.md` for why frames snapshot the published object and why the previous object is destroyed only after those frames end.
+
 ---
 ## Download the library
   - via [CPM.cmake](https://github.com/cpm-cmake/CPM.cmake) in your CMake script (suggested):
