@@ -24,6 +24,7 @@ include(cmake/dependencies.cmake)
 # setup library
 add_library(${MR_CONTRACTOR_LIB_NAME} INTERFACE
   include/mr-contractor/apply.hpp
+  include/mr-contractor/reloadable.hpp
   include/mr-contractor/contractor.hpp
   include/mr-contractor/def.hpp
   include/mr-contractor/executor.hpp
