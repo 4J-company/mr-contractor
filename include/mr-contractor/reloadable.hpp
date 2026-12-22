@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -136,6 +137,12 @@ public:
     cv_.notify_one();
   }
 
+  // True after a reload has finished and before update() publishes it.
+  [[nodiscard]] bool has_pending_update() const {
+    std::lock_guard lock(mutex_);
+    return pending_ready_;
+  }
+
   // Open a read region and snapshot the object this frame will observe.
   [[nodiscard]] Frame begin_frame() {
     std::uint64_t id = 0;
@@ -167,12 +174,23 @@ private:
   };
 
   void publish_ready(bool deferred) {
-    std::lock_guard lock(mutex_);
-    reclaim_retired_locked();
+    std::exception_ptr error;
+    {
+      std::lock_guard lock(mutex_);
+      reclaim_retired_locked();
+      error = reload_error_;
 
-    if (!pending_ready_) {
-      return;
+      if (pending_ready_) {
+        publish_pending_locked(deferred);
+      }
     }
+
+    if (error) {
+      std::rethrow_exception(error);
+    }
+  }
+
+  void publish_pending_locked(bool deferred) {
 
     if (deferred && !active_frames_.empty()) {
       if (deferred_failures_ < 2) {
@@ -247,13 +265,21 @@ private:
         reload_requested_ = false;
       }
 
-      task_->schedule();
-      task_->wait();
-      auto fresh = std::make_unique<T>(task_->result());
+      try {
+        task_->schedule();
+        task_->wait();
+        auto fresh = std::make_unique<T>(task_->result());
 
-      std::lock_guard lock(mutex_);
-      pending_ = std::move(fresh);
-      pending_ready_ = true;
+        std::lock_guard lock(mutex_);
+        pending_ = std::move(fresh);
+        pending_ready_ = true;
+        reload_error_ = nullptr;
+      } catch (...) {
+        // A getter, stage, result move, or allocation failure must not escape
+        // the thread entry function. The published object stays unchanged.
+        std::lock_guard lock(mutex_);
+        reload_error_ = std::current_exception();
+      }
     }
   }
 
@@ -266,8 +292,9 @@ private:
   int live_slot_ = 0;
   T *retired_ = nullptr;
   int deferred_failures_ = 0;
+  std::exception_ptr reload_error_;
 
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
   std::condition_variable cv_;
   std::vector<ActiveFrame> active_frames_;
   std::uint64_t next_frame_id_ = 1;
