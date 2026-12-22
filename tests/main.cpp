@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -280,42 +281,83 @@ TEST(ReloadableTest, RetiredObjectSurvivesUntilLastObserverEnds) {
   TrackedAsset::alive.store(0);
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return TrackedAsset{version.load()}; } };
+  Reloadable<TrackedAsset> asset(apply(load, 0));
 
   {
-    Reloadable<TrackedAsset> asset(apply(load, 0));
-    auto held = asset.begin_frame();
+    auto first = asset.begin_frame();
+    {
+      auto second = asset.begin_frame();
 
-    version.store(2);
-    asset.reload();
-    ASSERT_TRUE(wait_until([&] {
-      asset.update();
-      auto probe = asset.begin_frame();
-      return probe.get().id == 2;
-    }));
+      version.store(2);
+      asset.reload();
+      ASSERT_TRUE(wait_until([&] {
+        asset.update();
+        auto probe = asset.begin_frame();
+        return probe.get().id == 2;
+      }));
 
-    EXPECT_EQ(held.get().id, 1);
+      EXPECT_EQ(first.get().id, 1);
+      EXPECT_EQ(second.get().id, 1);
+      EXPECT_EQ(TrackedAsset::alive.load(), 2);
+    }
+
+    EXPECT_EQ(first.get().id, 1);
     EXPECT_EQ(TrackedAsset::alive.load(), 2);
   }
 
-  EXPECT_EQ(TrackedAsset::alive.load(), 0);
+  EXPECT_EQ(TrackedAsset::alive.load(), 1);
+}
+
+TEST(ReloadableTest, GetterFailureKeepsPublishedObjectAndAllowsReload) {
+  std::atomic<bool> fail{false};
+  std::atomic<int> version{1};
+  auto load = Sequence { [](int value) { return value; } };
+  Reloadable<int> asset(apply(load, FunctionWrapper<int()>{[&] {
+    if (fail.load()) {
+      throw std::runtime_error("getter failed");
+    }
+    return version.load();
+  }}));
+
+  fail.store(true);
+  asset.reload();
+  ASSERT_TRUE(wait_until([&] {
+    try {
+      asset.update();
+      return false;
+    } catch (const std::runtime_error &) {
+      return true;
+    }
+  }));
+
+  {
+    auto frame = asset.begin_frame();
+    EXPECT_EQ(frame.get(), 1);
+  }
+
+  fail.store(false);
+  version.store(2);
+  asset.reload();
+  ASSERT_TRUE(wait_until([&] {
+    try {
+      asset.update();
+    } catch (const std::runtime_error &) {
+      return false;
+    }
+    auto frame = asset.begin_frame();
+    return frame.get() == 2;
+  }));
 }
 
 TEST(ReloadableTest, DeferredUpdatePublishesAfterTwoFailedAttempts) {
   std::atomic<int> version{1};
-  std::atomic<int> loads{0};
-  auto load = Sequence { [&](int) {
-    const int current = version.load();
-    loads.fetch_add(1);
-    return current;
-  } };
+  auto load = Sequence { [&](int) { return version.load(); } };
   Reloadable<int, DeferredUpdate> asset(apply(load, 0));
 
   auto held = asset.begin_frame();
   version.store(2);
   asset.reload();
-  ASSERT_TRUE(wait_until([&] { return loads.load() >= 2; }));
-  // The waiter stores the finished object immediately after the task returns.
-  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_TRUE(wait_until([&] { return asset.has_pending_update(); }));
 
   asset.update();
   {
