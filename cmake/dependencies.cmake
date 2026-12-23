@@ -129,6 +129,60 @@ if (EXISTS "${_mr_contractor_work_contract_group}")
   endif()
 endif()
 
+# The synced signal tree includes <linux/futex.h> from blocking_state.h, and the
+# process-shared wait uses futex syscalls and ::timespec. Those declarations are
+# parsed even when the group is non-blocking, so MSVC and Apple Clang cannot
+# compile the header. Linux keeps the futex path. Other platforms wait on the
+# sequence word with a short yield loop. A checkout supplied through
+# CPM_work_contract_SOURCE is left unmodified.
+set(_mr_contractor_work_contract_blocking
+  "${work_contract_SOURCE_DIR}/src/library/signal_tree/blocking_state.h")
+if (EXISTS "${_mr_contractor_work_contract_blocking}")
+  file(READ "${_mr_contractor_work_contract_blocking}" _mr_contractor_work_contract_blocking_src)
+  string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_blocking_src "${_mr_contractor_work_contract_blocking_src}")
+  if (_mr_contractor_work_contract_blocking_src MATCHES "#include <linux/futex.h>"
+      AND NOT _mr_contractor_work_contract_blocking_src MATCHES "MR_CONTRACTOR_PORTABLE_BLOCKING_WAIT")
+    set(_mr_contractor_needs_portable_wait OFF)
+    if (WIN32 OR APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      set(_mr_contractor_needs_portable_wait ON)
+    endif()
+    if (_mr_contractor_needs_portable_wait)
+      _mr_contractor_patch_fetched_file(
+        "${_mr_contractor_work_contract_blocking}"
+        "#include <linux/futex.h>\n#include <sys/syscall.h>\n#include <unistd.h>"
+        "// MR_CONTRACTOR_PORTABLE_BLOCKING_WAIT\n#if defined(__linux__)\n#include <linux/futex.h>\n#include <sys/syscall.h>\n#include <unistd.h>\n#else\n#include <thread>\n#endif"
+        "${_mr_contractor_needs_portable_wait}")
+      _mr_contractor_patch_fetched_file(
+        "${_mr_contractor_work_contract_blocking}"
+        "        static void wait\n        (\n            std::atomic<std::uint32_t> &,\n            std::uint32_t,\n            ::timespec const *\n        ) noexcept;"
+        "        static void wait\n        (\n            std::atomic<std::uint32_t> &,\n            std::uint32_t,\n            std::chrono::nanoseconds\n        ) noexcept;"
+        "${_mr_contractor_needs_portable_wait}")
+      _mr_contractor_patch_fetched_file(
+        "${_mr_contractor_work_contract_blocking}"
+        "        auto const remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now);\n        auto const seconds = std::chrono::duration_cast<std::chrono::seconds>(remaining);\n        auto const nanoseconds = remaining - seconds;\n        ::timespec timeout\n        {\n            static_cast<::time_t>(seconds.count()),\n            static_cast<long>(nanoseconds.count())\n        };\n\n        wait(state_->wakeSequence_, sequence, &timeout);"
+        "        auto const remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now);\n        wait(state_->wakeSequence_, sequence, remaining);"
+        "${_mr_contractor_needs_portable_wait}")
+      _mr_contractor_patch_fetched_file(
+        "${_mr_contractor_work_contract_blocking}"
+        "    auto * address = reinterpret_cast<std::uint32_t *>(&sequence);\n    static_cast<void>(::syscall(SYS_futex, address, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0));"
+        "#if defined(__linux__)\n    auto * address = reinterpret_cast<std::uint32_t *>(&sequence);\n    static_cast<void>(::syscall(SYS_futex, address, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0));\n#else\n    sequence.notify_all();\n#endif"
+        "${_mr_contractor_needs_portable_wait}")
+      _mr_contractor_patch_fetched_file(
+        "${_mr_contractor_work_contract_blocking}"
+        "    std::uint32_t expected,\n    ::timespec const * timeout\n) noexcept\n{\n    auto * address = reinterpret_cast<std::uint32_t *>(&sequence);\n    static_cast<void>(::syscall(SYS_futex, address, FUTEX_WAIT, expected, timeout, nullptr, 0));\n}"
+        "    std::uint32_t expected,\n    std::chrono::nanoseconds timeout\n) noexcept\n{\n#if defined(__linux__)\n    auto const seconds = std::chrono::duration_cast<std::chrono::seconds>(timeout);\n    auto const nanoseconds = timeout - seconds;\n    ::timespec timespecTimeout\n    {\n        static_cast<::time_t>(seconds.count()),\n        static_cast<long>(nanoseconds.count())\n    };\n    auto * address = reinterpret_cast<std::uint32_t *>(&sequence);\n    static_cast<void>(::syscall(SYS_futex, address, FUTEX_WAIT, expected, &timespecTimeout, nullptr, 0));\n#else\n    auto const deadline = std::chrono::steady_clock::now() + timeout;\n    while (sequence.load(std::memory_order_acquire) == expected)\n    {\n        if (std::chrono::steady_clock::now() >= deadline)\n            return;\n        std::this_thread::yield();\n    }\n#endif\n}"
+        "${_mr_contractor_needs_portable_wait}")
+      file(READ "${_mr_contractor_work_contract_blocking}" _mr_contractor_work_contract_blocking_check)
+      string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_blocking_check "${_mr_contractor_work_contract_blocking_check}")
+      if (NOT _mr_contractor_work_contract_blocking_check MATCHES "MR_CONTRACTOR_PORTABLE_BLOCKING_WAIT"
+          OR NOT _mr_contractor_work_contract_blocking_check MATCHES "std::chrono::nanoseconds timeout"
+          OR _mr_contractor_work_contract_blocking_check MATCHES "::timespec const")
+        message(FATAL_ERROR "Failed to make work_contract blocking_state.h compile without Linux futex headers")
+      endif()
+    endif()
+  endif()
+endif()
+
 CPMAddPackage("gh:4J-company/function47#master")
 
 if (NOT TARGET mp)
