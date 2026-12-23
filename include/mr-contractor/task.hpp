@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <thread>
+#include <utility>
 
 #include "mr-contractor/def.hpp"
 #include "mr-contractor/executor.hpp"
@@ -16,7 +18,6 @@ namespace mr::detail {
   struct CallbackGate {
     std::atomic<bool> alive{true};
     std::atomic<int> inflight{0};
-    std::atomic<int> unreleased{0};
   };
 
   inline void retire_gate(CallbackGate &gate) {
@@ -26,22 +27,26 @@ namespace mr::detail {
     }
   }
 
-  // Released slots stay occupied until a worker runs the release callback.
-  // Waiting here keeps a create/destroy loop from exhausting the group.
-  inline void wait_for_releases(CallbackGate &gate) {
-    while (auto seen = gate.unreleased.load(std::memory_order_acquire)) {
-      auto &executor = Executor::get();
+  // A released slot stays occupied until a worker runs the release. Nested
+  // tasks are created and destroyed on every stage, so the destructor must
+  // not wait for that release. If the group is momentarily full, creation
+  // waits until a slot comes back. An external thread only yields: running
+  // an unrelated contract here could deadlock a caller that holds a lock.
+  template <typename Work>
+  Contract make_contract(Work &&work) {
+    auto &executor = Executor::get();
+    for (;;) {
+      if (auto contract = executor.group.create_contract(std::forward<Work>(work))) {
+        return contract;
+      }
+      if (!Executor::workers_running()) {
+        return {};
+      }
       if (executor.waiter_should_help()) {
         executor.help();
       } else {
-        gate.unreleased.wait(seen, std::memory_order_acquire);
+        std::this_thread::yield();
       }
-    }
-  }
-
-  inline void note_release(CallbackGate &gate) {
-    if (gate.unreleased.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-      gate.unreleased.notify_all();
     }
   }
 
@@ -91,11 +96,6 @@ namespace mr::detail {
           retire_gate(*gate_);
           for (auto &contract : contracts) {
             contract.release();
-          }
-          // Workers are joined before static tasks are destroyed. Waiting then
-          // would never observe the release callbacks.
-          if (Executor::workers_running()) {
-            wait_for_releases(*gate_);
           }
         }
       }
@@ -192,7 +192,7 @@ namespace mr::detail {
       // cleared and its invocation is the one this schedule is waiting on.
       void schedule_stage(std::size_t index) {
         if (!contracts[index]) {
-          contracts[index] = Executor::get().group.create_contract(
+          contracts[index] = make_contract(
             [gate = gate_, this, index]() {
               gate->inflight.fetch_add(1, std::memory_order_seq_cst);
               if (gate->alive.load(std::memory_order_seq_cst)) {
@@ -201,14 +201,8 @@ namespace mr::detail {
               if (gate->inflight.fetch_sub(1, std::memory_order_seq_cst) == 1) {
                 gate->inflight.notify_all();
               }
-            },
-            [gate = gate_]() {
-              note_release(*gate);
             }
           );
-          if (contracts[index]) {
-            gate_->unreleased.fetch_add(1, std::memory_order_relaxed);
-          }
         }
         claimed_[index].store(false, std::memory_order_release);
         contracts[index].schedule();
@@ -271,11 +265,6 @@ namespace mr::detail {
           for (auto &contract : contracts) {
             contract.release();
           }
-          // Workers are joined before static tasks are destroyed. Waiting then
-          // would never observe the release callbacks.
-          if (Executor::workers_running()) {
-            wait_for_releases(*gate_);
-          }
         }
       }
 
@@ -334,7 +323,7 @@ namespace mr::detail {
 
       void schedule_stage(std::size_t index) {
         if (!contracts[index]) {
-          contracts[index] = Executor::get().group.create_contract(
+          contracts[index] = make_contract(
             [gate = gate_, this, index]() {
               gate->inflight.fetch_add(1, std::memory_order_seq_cst);
               if (gate->alive.load(std::memory_order_seq_cst)) {
@@ -343,14 +332,8 @@ namespace mr::detail {
               if (gate->inflight.fetch_sub(1, std::memory_order_seq_cst) == 1) {
                 gate->inflight.notify_all();
               }
-            },
-            [gate = gate_]() {
-              note_release(*gate);
             }
           );
-          if (contracts[index]) {
-            gate_->unreleased.fetch_add(1, std::memory_order_relaxed);
-          }
         }
         claimed_[index].store(false, std::memory_order_release);
         contracts[index].schedule();
