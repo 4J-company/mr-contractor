@@ -400,3 +400,24 @@ TEST(ReloadableTest, ConcurrentFramesReadLiveObject) {
   }
   EXPECT_EQ(failures.load(), 0);
 }
+
+TEST(NestedTest, DeepSequenceDoesNotDeadlockThePool) {
+  auto leaf = mr::Sequence { [](int) -> int { return 47; } };
+  auto depth2 = mr::Sequence { std::ref(leaf), std::ref(leaf) };
+  auto depth4 = mr::Sequence { std::ref(depth2), std::ref(depth2) };
+  auto depth8 = mr::Sequence { std::ref(depth4), std::ref(depth4) };
+  auto depth16 = mr::Sequence { std::ref(depth8), std::ref(depth8) };
+
+  auto task = mr::apply(depth16, 0);
+  EXPECT_EQ(task->execute().result(), 47);
+}
+
+TEST(NestedTest, DeepParallelDoesNotDeadlockThePool) {
+  auto leaf = mr::Sequence { [](int value) -> int { return value + 1; } };
+  auto depth2 = mr::Sequence { std::ref(leaf), std::ref(leaf) };
+  auto depth4 = mr::Sequence { std::ref(depth2), std::ref(depth2) };
+  auto nested = mr::Parallel { std::ref(depth4), std::ref(depth4), std::ref(depth4), std::ref(depth4) };
+
+  auto task = mr::apply(nested, std::make_tuple(0, 0, 0, 0));
+  EXPECT_EQ(task->execute().result(), std::make_tuple(4, 4, 4, 4));
+}

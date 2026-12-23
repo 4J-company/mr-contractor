@@ -28,6 +28,15 @@ namespace mr {
       return threads.size();
     }
 
+    // A nested task waits on the thread that is running its parent. That thread
+    // has to keep executing contracts, or a deep nest can occupy every worker
+    // and leave the leaf contracts with nobody to run them.
+    void help() {
+      if (group.execute_next_contract() == std::uint64_t(-1)) {
+        std::this_thread::yield();
+      }
+    }
+
   private:
     void resize(int n) {
       threads.clear();

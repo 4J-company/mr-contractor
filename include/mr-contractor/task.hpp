@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "mr-contractor/def.hpp"
+#include "mr-contractor/executor.hpp"
 
 namespace mr::detail {
   // TODO:
@@ -93,7 +94,9 @@ namespace mr::detail {
       }
 
       TaskBase<ResultT> & wait() override final {
-        this->completion_flag.wait(false);
+        while (!this->completion_flag.test(std::memory_order_acquire)) {
+          Executor::get().help();
+        }
         return *this;
       }
 
@@ -113,14 +116,18 @@ namespace mr::detail {
       InputT _initial;
 
       FunctionWrapper<InputT(void)> _getter = [this]() -> InputT { return _initial; };
-      FunctionWrapper<void(void) noexcept> _on_finish = []() noexcept {};
+      FunctionWrapper<void(void) noexcept> _on_finish = [this]() noexcept {
+        this->completion_flag.test_and_set(std::memory_order_release);
+        this->completion_flag.notify_one();
+      };
 
       std::array<Contract, size> contracts {};
 
       InputT _input;
       std::unique_ptr<ResultT> _object = std::make_unique<ResultT>();
+      std::atomic_flag completion_flag{};
       std::barrier<FunctionView<void() noexcept>> _barrier {
-        size + 1, // NOTE: +1 to account for the calling thread waiting on this
+        size,
         FunctionView<void(void) noexcept>(_on_finish)
       };
 
@@ -145,11 +152,14 @@ namespace mr::detail {
       }
 
       TaskBase<ResultT> & wait() override final {
-        _barrier.arrive_and_wait();
+        while (!this->completion_flag.test(std::memory_order_acquire)) {
+          Executor::get().help();
+        }
         return *this;
       }
 
       TaskBase<ResultT> & schedule() override final {
+        this->completion_flag.clear();
         update_object();
         for (auto &c : contracts) {
           c.schedule();

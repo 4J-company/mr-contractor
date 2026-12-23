@@ -42,11 +42,7 @@ namespace mr::detail {
         [&task, stage]() mutable {
           std::get<I>(*task._object.get()) = stage(std::move(std::get<I>(task._input)));
 
-          if constexpr (I < std::remove_reference_t<decltype(task)>::size - 1) {
-            [[maybe_unused]] auto _ = task._barrier.arrive(); /* to suppress nodiscard warning */
-          } else {
-            task._barrier.arrive_and_wait();
-          }
+          [[maybe_unused]] auto _ = task._barrier.arrive();
         }
       );
 
