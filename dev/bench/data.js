@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798029205663,
+  "lastUpdate": 1798030233528,
   "repoUrl": "https://github.com/4J-company/mr-contractor",
   "entries": {
     "Benchmark": [
@@ -3030,6 +3030,208 @@ window.BENCHMARK_DATA = {
             "value": 19.980286906485848,
             "unit": "us/iter",
             "extra": "iterations: 26242\ncpu: 4.27255140614277 us\nthreads: 1"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "4J-company",
+            "username": "4J-company"
+          },
+          "committer": {
+            "name": "4J-company",
+            "username": "4J-company"
+          },
+          "id": "6a5dc93a2c441d9edebc92647cb0600e0bd167cc",
+          "message": "Rebase concept refactor onto master and fix CI toolchains",
+          "timestamp": "2026-10-10T20:47:24Z",
+          "url": "https://github.com/4J-company/mr-contractor/pull/15/commits/6a5dc93a2c441d9edebc92647cb0600e0bd167cc"
+        },
+        "date": 1798030232863,
+        "tool": "googlecpp",
+        "benches": [
+          {
+            "name": "BM_NestedTasks/1",
+            "value": 0.00035218512674409566,
+            "unit": "ms/iter",
+            "extra": "iterations: 5035777\ncpu: 0.00013472557283612837 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_NestedTasks/2",
+            "value": 0.006259258960034287,
+            "unit": "ms/iter",
+            "extra": "iterations: 232700\ncpu: 0.0030155075891706053 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_NestedTasks/4",
+            "value": 0.01812092302402513,
+            "unit": "ms/iter",
+            "extra": "iterations: 69801\ncpu: 0.009332061746966373 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_NestedTasks/8",
+            "value": 0.10135363661693662,
+            "unit": "ms/iter",
+            "extra": "iterations: 28353\ncpu: 0.024072347652805703 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_NestedTasks/16",
+            "value": 0.3346213176470591,
+            "unit": "ms/iter",
+            "extra": "iterations: 13175\ncpu: 0.05251333730550285 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_NestedTasks/32",
+            "value": 0.6742508151403019,
+            "unit": "ms/iter",
+            "extra": "iterations: 6486\ncpu: 0.10829249414122731 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_NestedTasks/64",
+            "value": 1.432324177042802,
+            "unit": "ms/iter",
+            "extra": "iterations: 3084\ncpu: 0.2220959092088196 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_NestedTasks/128",
+            "value": 1.921167065479969,
+            "unit": "ms/iter",
+            "extra": "iterations: 1573\ncpu: 0.4443841271455817 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_NestedTasks_BigO",
+            "unit": "ms/iter",
+            "extra": "iterations: undefined\ncpu: undefined ms\nthreads: 1"
+          },
+          {
+            "name": "BM_NestedTasks_RMS",
+            "unit": "undefined/iter",
+            "extra": "iterations: undefined\ncpu: undefined undefined\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks/1",
+            "value": 0.0010953766143195858,
+            "unit": "ms/iter",
+            "extra": "iterations: 4334721\ncpu: 0.00016009581447110446 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks/2",
+            "value": 0.005254550907313569,
+            "unit": "ms/iter",
+            "extra": "iterations: 281325\ncpu: 0.002669285495423444 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks/4",
+            "value": 0.051494861253640306,
+            "unit": "ms/iter",
+            "extra": "iterations: 72110\ncpu: 0.009757645402856743 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks/8",
+            "value": 0.1032675119630324,
+            "unit": "ms/iter",
+            "extra": "iterations: 29215\ncpu: 0.023320031730275515 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks/16",
+            "value": 0.1207119480936082,
+            "unit": "ms/iter",
+            "extra": "iterations: 13717\ncpu: 0.051625578333454894 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks/32",
+            "value": 0.6238313658159328,
+            "unit": "ms/iter",
+            "extra": "iterations: 6465\ncpu: 0.10667917633410653 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks/64",
+            "value": 1.3357985086288067,
+            "unit": "ms/iter",
+            "extra": "iterations: 3187\ncpu: 0.22197271666143695 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks/128",
+            "value": 2.8286021259999923,
+            "unit": "ms/iter",
+            "extra": "iterations: 1000\ncpu: 0.4499684109999986 ms\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks_BigO",
+            "unit": "ms/iter",
+            "extra": "iterations: undefined\ncpu: undefined ms\nthreads: 1"
+          },
+          {
+            "name": "BM_FlatTasks_RMS",
+            "unit": "undefined/iter",
+            "extra": "iterations: undefined\ncpu: undefined undefined\nthreads: 1"
+          },
+          {
+            "name": "BM_ReloadableGet/real_time/threads:1",
+            "value": 0.31802530392023864,
+            "unit": "ns/iter",
+            "extra": "iterations: 1880898594\ncpu: 0.26302034813472697 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_ReloadableGet/real_time/threads:2",
+            "value": 0.5534200879632215,
+            "unit": "ns/iter",
+            "extra": "iterations: 1419602698\ncpu: 0.2772727443773847 ns\nthreads: 2"
+          },
+          {
+            "name": "BM_ReloadableGet/real_time/threads:4",
+            "value": 0.6714255961927349,
+            "unit": "ns/iter",
+            "extra": "iterations: 828275276\ncpu: 0.29051276063925374 ns\nthreads: 4"
+          },
+          {
+            "name": "BM_ReloadableGet/real_time/threads:8",
+            "value": 1.1299102037499864,
+            "unit": "ns/iter",
+            "extra": "iterations: 800000000\ncpu: 0.32311775125000036 ns\nthreads: 8"
+          },
+          {
+            "name": "BM_ReloadableGet/real_time/threads:16",
+            "value": 1.4284143532825284,
+            "unit": "ns/iter",
+            "extra": "iterations: 649813952\ncpu: 0.3137828087138399 ns\nthreads: 16"
+          },
+          {
+            "name": "BM_ReloadableFrame/real_time/threads:1",
+            "value": 56.14370362199889,
+            "unit": "ns/iter",
+            "extra": "iterations: 11604370\ncpu: 50.90075549125036 ns\nthreads: 1"
+          },
+          {
+            "name": "BM_ReloadableFrame/real_time/threads:2",
+            "value": 102.05955056553452,
+            "unit": "ns/iter",
+            "extra": "iterations: 6009330\ncpu: 56.54016936996313 ns\nthreads: 2"
+          },
+          {
+            "name": "BM_ReloadableFrame/real_time/threads:4",
+            "value": 291.3306692335689,
+            "unit": "ns/iter",
+            "extra": "iterations: 2602380\ncpu: 104.5617872870225 ns\nthreads: 4"
+          },
+          {
+            "name": "BM_ReloadableFrame/real_time/threads:8",
+            "value": 1075.7867587499704,
+            "unit": "ns/iter",
+            "extra": "iterations: 800000\ncpu: 296.572136249999 ns\nthreads: 8"
+          },
+          {
+            "name": "BM_ReloadableFrame/real_time/threads:16",
+            "value": 2670.826370926001,
+            "unit": "ns/iter",
+            "extra": "iterations: 340208\ncpu: 589.3699295724999 ns\nthreads: 16"
+          },
+          {
+            "name": "BM_ReloadableUpdate/real_time",
+            "value": 33.6185248248922,
+            "unit": "us/iter",
+            "extra": "iterations: 16133\ncpu: 11.823332424223654 us\nthreads: 1"
           }
         ]
       }
