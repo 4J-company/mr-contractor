@@ -44,6 +44,10 @@ namespace mr {
       return in_worker_ || threads.empty();
     }
 
+    static bool workers_running() noexcept {
+      return workers_running_.load(std::memory_order_acquire);
+    }
+
     // `advance` may run a stage of the task being awaited. It must not run
     // unrelated queued contracts: an external waiter can be holding a lock
     // that some other stage needs.
@@ -64,10 +68,13 @@ namespace mr {
 
   private:
     inline static thread_local bool in_worker_ = false;
+    inline static std::atomic<bool> workers_running_{false};
 
     void resize(int n) {
+      workers_running_.store(false, std::memory_order_release);
       threads.clear();
       threads.resize(n);
+      workers_running_.store(n > 0, std::memory_order_release);
       for (int i = 0; i < n; i++) {
         threads[i] = std::jthread(
           [this](const auto &token) {
@@ -78,6 +85,11 @@ namespace mr {
           }
         );
       }
+    }
+
+    ~Executor() {
+      workers_running_.store(false, std::memory_order_release);
+      threads.clear();
     }
 
     Executor() noexcept {

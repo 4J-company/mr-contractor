@@ -422,6 +422,24 @@ TEST(SequenceTest, ReusedTaskKeepsStageResults) {
   }
 }
 
+TEST(SequenceTest, DestroyAfterWait) {
+  auto seq = Sequence {add_one, multiply_by_two};
+  for (int i = 0; i < 1000; ++i) {
+    auto task = mr::apply(seq, 5);
+    task->schedule().wait();
+    EXPECT_EQ(task->result(), 12);
+  }
+}
+
+TEST(ParallelTest, DestroyAfterWait) {
+  auto par = Parallel {add_one, multiply_by_two};
+  for (int i = 0; i < 1000; ++i) {
+    auto task = mr::apply(par, std::tuple{1, 2});
+    task->schedule().wait();
+    EXPECT_EQ(task->result(), std::tuple(2, 4));
+  }
+}
+
 TEST(ExceptionTest, SequenceStagePropagates) {
   auto seq = Sequence {
     [](int) -> int { throw std::runtime_error("sequence stage failed"); }

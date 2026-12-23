@@ -10,6 +10,41 @@
 #include "mr-contractor/executor.hpp"
 
 namespace mr::detail {
+  // Contract callbacks capture the task. A callback may still be queued or
+  // running after wait() returns, so destruction waits until every callback
+  // that observed the task as alive has finished.
+  struct CallbackGate {
+    std::atomic<bool> alive{true};
+    std::atomic<int> inflight{0};
+    std::atomic<int> unreleased{0};
+  };
+
+  inline void retire_gate(CallbackGate &gate) {
+    gate.alive.store(false, std::memory_order_seq_cst);
+    while (auto seen = gate.inflight.load(std::memory_order_seq_cst)) {
+      gate.inflight.wait(seen, std::memory_order_seq_cst);
+    }
+  }
+
+  // Released slots stay occupied until a worker runs the release callback.
+  // Waiting here keeps a create/destroy loop from exhausting the group.
+  inline void wait_for_releases(CallbackGate &gate) {
+    while (auto seen = gate.unreleased.load(std::memory_order_acquire)) {
+      auto &executor = Executor::get();
+      if (executor.waiter_should_help()) {
+        executor.help();
+      } else {
+        gate.unreleased.wait(seen, std::memory_order_acquire);
+      }
+    }
+  }
+
+  inline void note_release(CallbackGate &gate) {
+    if (gate.unreleased.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      gate.unreleased.notify_all();
+    }
+  }
+
   // TODO:
   //    - introduce `DeferredTask`, which takes `getter` instead of `initial`
   //        - make `NestedTaskT` concept which is Deferred<Par/Seq>Task
@@ -44,15 +79,26 @@ namespace mr::detail {
       std::array<FunctionWrapper<void()>, size> stage_fns {};
       std::array<std::atomic<bool>, size> claimed_ {};
       std::atomic<std::size_t> next_stage_{0};
-      std::atomic<std::size_t> scheduled_{0};
-      std::atomic<std::size_t> invoked_{0};
+      std::shared_ptr<CallbackGate> gate_ = std::make_shared<CallbackGate>();
 
       std::atomic_flag completion_flag{};
       std::atomic<bool> failed_{false};
       std::exception_ptr exception_{};
 
       SeqTaskImpl() = default;
-      ~SeqTaskImpl() override = default;
+      ~SeqTaskImpl() override {
+        if (gate_) {
+          retire_gate(*gate_);
+          for (auto &contract : contracts) {
+            contract.release();
+          }
+          // Workers are joined before static tasks are destroyed. Waiting then
+          // would never observe the release callbacks.
+          if (Executor::workers_running()) {
+            wait_for_releases(*gate_);
+          }
+        }
+      }
 
       SeqTaskImpl(InputT initial)
         : _initial(std::move(initial))
@@ -71,6 +117,7 @@ namespace mr::detail {
         , _object(std::move(other._object))
         , contracts(std::move(other.contracts))
         , stage_fns(std::move(other.stage_fns))
+        , gate_(std::move(other.gate_))
         , next_stage_(other.next_stage_.load())
         , completion_flag(other.completion_flag.test())
         , failed_(other.failed_.load())
@@ -90,6 +137,7 @@ namespace mr::detail {
           _object = std::move(other._object);
           contracts = std::move(other.contracts);
           stage_fns = std::move(other.stage_fns);
+          gate_ = std::move(other.gate_);
           next_stage_.store(other.next_stage_.load());
           other.next_stage_.store(0);
           for (std::size_t i = 0; i < size; ++i) {
@@ -138,36 +186,32 @@ namespace mr::detail {
         return run_stage(index);
       }
 
-      // A waiter may run a stage while its contract is still queued. The next
-      // schedule waits until that contract has been invoked, so it cannot run
-      // the following iteration.
+      // The previous stage stays claimed until this schedule has rebuilt the
+      // task object. A contract left queued from the last wait then observes
+      // the claim and returns, or runs this schedule if the claim was already
+      // cleared and its invocation is the one this schedule is waiting on.
       void schedule_stage(std::size_t index) {
         if (!contracts[index]) {
           contracts[index] = Executor::get().group.create_contract(
-            [this, index]() {
-              run_stage(index);
-              invoked_.fetch_add(1, std::memory_order_release);
-              invoked_.notify_all();
+            [gate = gate_, this, index]() {
+              gate->inflight.fetch_add(1, std::memory_order_seq_cst);
+              if (gate->alive.load(std::memory_order_seq_cst)) {
+                run_stage(index);
+              }
+              if (gate->inflight.fetch_sub(1, std::memory_order_seq_cst) == 1) {
+                gate->inflight.notify_all();
+              }
+            },
+            [gate = gate_]() {
+              note_release(*gate);
             }
           );
+          if (contracts[index]) {
+            gate_->unreleased.fetch_add(1, std::memory_order_relaxed);
+          }
         }
-        scheduled_.fetch_add(1, std::memory_order_relaxed);
+        claimed_[index].store(false, std::memory_order_release);
         contracts[index].schedule();
-      }
-
-      void wait_for_contracts() {
-        while (invoked_.load(std::memory_order_acquire) < scheduled_.load(std::memory_order_acquire)) {
-          auto seen = invoked_.load(std::memory_order_acquire);
-          if (seen >= scheduled_.load(std::memory_order_acquire)) {
-            break;
-          }
-          auto &executor = Executor::get();
-          if (executor.waiter_should_help()) {
-            executor.help();
-          } else {
-            invoked_.wait(seen);
-          }
-        }
       }
 
       void update_object() override final {
@@ -175,11 +219,6 @@ namespace mr::detail {
         failed_.store(false, std::memory_order_relaxed);
         exception_ = nullptr;
         next_stage_.store(0, std::memory_order_relaxed);
-        scheduled_.store(0, std::memory_order_relaxed);
-        invoked_.store(0, std::memory_order_relaxed);
-        for (auto &claimed : claimed_) {
-          claimed.store(false, std::memory_order_relaxed);
-        }
         _object = std::make_unique<VariantT>(_getter());
       }
 
@@ -191,7 +230,6 @@ namespace mr::detail {
 
       TaskBase<ResultT> & wait() override final {
         Executor::wait_for(this->completion_flag, [this] { return try_advance(); });
-        wait_for_contracts();
         rethrow_if_failed();
         return *this;
       }
@@ -217,7 +255,7 @@ namespace mr::detail {
       std::array<Contract, size> contracts {};
       std::array<FunctionWrapper<void()>, size> stage_fns {};
       std::array<std::atomic<bool>, size> claimed_ {};
-      std::atomic<std::size_t> invoked_{0};
+      std::shared_ptr<CallbackGate> gate_ = std::make_shared<CallbackGate>();
 
       InputT _input;
       std::unique_ptr<ResultT> _object = std::make_unique<ResultT>();
@@ -227,7 +265,19 @@ namespace mr::detail {
       std::exception_ptr exception_{};
 
       ParTaskImpl() = default;
-      ~ParTaskImpl() override = default;
+      ~ParTaskImpl() override {
+        if (gate_) {
+          retire_gate(*gate_);
+          for (auto &contract : contracts) {
+            contract.release();
+          }
+          // Workers are joined before static tasks are destroyed. Waiting then
+          // would never observe the release callbacks.
+          if (Executor::workers_running()) {
+            wait_for_releases(*gate_);
+          }
+        }
+      }
 
       ParTaskImpl(const ParTaskImpl &) = delete;
       ParTaskImpl & operator=(const ParTaskImpl &) = delete;
@@ -285,29 +335,25 @@ namespace mr::detail {
       void schedule_stage(std::size_t index) {
         if (!contracts[index]) {
           contracts[index] = Executor::get().group.create_contract(
-            [this, index]() {
-              run_stage(index);
-              invoked_.fetch_add(1, std::memory_order_release);
-              invoked_.notify_all();
+            [gate = gate_, this, index]() {
+              gate->inflight.fetch_add(1, std::memory_order_seq_cst);
+              if (gate->alive.load(std::memory_order_seq_cst)) {
+                run_stage(index);
+              }
+              if (gate->inflight.fetch_sub(1, std::memory_order_seq_cst) == 1) {
+                gate->inflight.notify_all();
+              }
+            },
+            [gate = gate_]() {
+              note_release(*gate);
             }
           );
+          if (contracts[index]) {
+            gate_->unreleased.fetch_add(1, std::memory_order_relaxed);
+          }
         }
+        claimed_[index].store(false, std::memory_order_release);
         contracts[index].schedule();
-      }
-
-      void wait_for_contracts() {
-        while (invoked_.load(std::memory_order_acquire) < size) {
-          auto seen = invoked_.load(std::memory_order_acquire);
-          if (seen >= size) {
-            break;
-          }
-          auto &executor = Executor::get();
-          if (executor.waiter_should_help()) {
-            executor.help();
-          } else {
-            invoked_.wait(seen);
-          }
-        }
       }
 
       void update_object() override final {
@@ -316,7 +362,6 @@ namespace mr::detail {
 
       TaskBase<ResultT> & wait() override final {
         Executor::wait_for(this->completion_flag, [this] { return try_advance(); });
-        wait_for_contracts();
         rethrow_if_failed();
         return *this;
       }
@@ -326,10 +371,6 @@ namespace mr::detail {
         failed_.store(false, std::memory_order_relaxed);
         exception_ = nullptr;
         pending_.store(size, std::memory_order_relaxed);
-        invoked_.store(0, std::memory_order_relaxed);
-        for (auto &claimed : claimed_) {
-          claimed.store(false, std::memory_order_relaxed);
-        }
         update_object();
         for (std::size_t index = 0; index < size; ++index) {
           schedule_stage(index);
