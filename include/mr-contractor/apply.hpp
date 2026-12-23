@@ -15,53 +15,49 @@ namespace mr::detail {
   // add(Seq, Func)
   template <size_t I, typename OutputT, typename InputT>
     inline void add(InstanceOf<SeqTaskImpl> auto &task, FunctionView<OutputT(InputT)> stage) {
-      auto contract = Executor::get().group.create_contract(
-        [&task, stage]() mutable {
-          try {
-            if constexpr (std::is_same_v<InputT, void>) {
-              task._object->template emplace<OutputT>(stage());
-            } else {
-              task._object->template emplace<OutputT>(stage(std::move(std::get<InputT>(*task._object.get()))));
-            }
-          } catch (...) {
-            // work_contract's default handler swallows the exception. Record it,
-            // publish completion, and let wait() rethrow after the task is idle.
-            task.store_exception(std::current_exception());
-            task.completion_flag.test_and_set(std::memory_order_release);
-            task.completion_flag.notify_one();
-            return;
-          }
-
-          if constexpr (I < std::remove_reference_t<decltype(task)>::size - 1) {
-            task.contracts[I + 1].schedule();
+      task.stage_fns[I] = [&task, stage]() mutable {
+        try {
+          if constexpr (std::is_same_v<InputT, void>) {
+            task._object->template emplace<OutputT>(stage());
           } else {
-            task.completion_flag.test_and_set(std::memory_order_release);
-            task.completion_flag.notify_one();
+            task._object->template emplace<OutputT>(stage(std::move(std::get<InputT>(*task._object.get()))));
           }
+        } catch (...) {
+          // work_contract's default handler swallows the exception. Record it,
+          // publish completion, and let wait() rethrow after the task is idle.
+          task.store_exception(std::current_exception());
+          task.completion_flag.test_and_set(std::memory_order_release);
+          task.completion_flag.notify_one();
+          return;
         }
-      );
 
-      task.contracts[I] = std::move(contract);
+        if constexpr (I < std::remove_reference_t<decltype(task)>::size - 1) {
+          task.next_stage_.store(I + 1, std::memory_order_release);
+          task.schedule_stage(I + 1);
+        } else {
+          task.next_stage_.store(I + 1, std::memory_order_release);
+          task.completion_flag.test_and_set(std::memory_order_release);
+          task.completion_flag.notify_one();
+        }
+      };
+
     }
 
   // add(Par, Func)
   template <size_t I, typename OutputT, typename InputT>
     inline void add(InstanceOf<ParTaskImpl> auto &task, FunctionView<OutputT(InputT)> stage) {
-      auto contract = Executor::get().group.create_contract(
-        [&task, stage]() mutable {
-          try {
-            std::get<I>(*task._object.get()) = stage(std::move(std::get<I>(task._input)));
-          } catch (...) {
-            // Sibling stages still have to finish. The last one publishes
-            // completion, and wait() rethrows the stored exception.
-            task.store_exception(std::current_exception());
-          }
-
-          task.finish_stage();
+      task.stage_fns[I] = [&task, stage]() mutable {
+        try {
+          std::get<I>(*task._object.get()) = stage(std::move(std::get<I>(task._input)));
+        } catch (...) {
+          // Sibling stages still have to finish. The last one publishes
+          // completion, and wait() rethrows the stored exception.
+          task.store_exception(std::current_exception());
         }
-      );
 
-      task.contracts[I] = std::move(contract);
+        task.finish_stage();
+      };
+
     }
 
 // These functions are (maybe temporary) unnecessary.

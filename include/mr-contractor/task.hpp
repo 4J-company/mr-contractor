@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <exception>
@@ -40,6 +41,11 @@ namespace mr::detail {
       std::unique_ptr<VariantT> _object;
 
       std::array<Contract, size> contracts {};
+      std::array<FunctionWrapper<void()>, size> stage_fns {};
+      std::array<std::atomic<bool>, size> claimed_ {};
+      std::atomic<std::size_t> next_stage_{0};
+      std::atomic<std::size_t> scheduled_{0};
+      std::atomic<std::size_t> invoked_{0};
 
       std::atomic_flag completion_flag{};
       std::atomic<bool> failed_{false};
@@ -64,11 +70,18 @@ namespace mr::detail {
         , _getter(std::move(other._getter))
         , _object(std::move(other._object))
         , contracts(std::move(other.contracts))
+        , stage_fns(std::move(other.stage_fns))
+        , next_stage_(other.next_stage_.load())
         , completion_flag(other.completion_flag.test())
         , failed_(other.failed_.load())
         , exception_(std::move(other.exception_)) {
+          for (std::size_t i = 0; i < size; ++i) {
+            claimed_[i].store(other.claimed_[i].load());
+            other.claimed_[i].store(false);
+          }
           other.completion_flag.clear();
           other.failed_.store(false);
+          other.next_stage_.store(0);
       }
       SeqTaskImpl& operator=(SeqTaskImpl&& other) noexcept {
         if (this != &other) {
@@ -76,6 +89,13 @@ namespace mr::detail {
           _getter = std::move(other._getter);
           _object = std::move(other._object);
           contracts = std::move(other.contracts);
+          stage_fns = std::move(other.stage_fns);
+          next_stage_.store(other.next_stage_.load());
+          other.next_stage_.store(0);
+          for (std::size_t i = 0; i < size; ++i) {
+            claimed_[i].store(other.claimed_[i].load());
+            other.claimed_[i].store(false);
+          }
           if (other.completion_flag.test()) {
             completion_flag.test_and_set();
           }
@@ -102,21 +122,76 @@ namespace mr::detail {
         }
       }
 
+      bool run_stage(std::size_t index) {
+        if (claimed_[index].exchange(true, std::memory_order_acq_rel)) {
+          return false;
+        }
+        stage_fns[index]();
+        return true;
+      }
+
+      bool try_advance() {
+        auto index = next_stage_.load(std::memory_order_acquire);
+        if (index >= size || claimed_[index].load(std::memory_order_acquire)) {
+          return false;
+        }
+        return run_stage(index);
+      }
+
+      // A waiter may run a stage while its contract is still queued. The next
+      // schedule waits until that contract has been invoked, so it cannot run
+      // the following iteration.
+      void schedule_stage(std::size_t index) {
+        if (!contracts[index]) {
+          contracts[index] = Executor::get().group.create_contract(
+            [this, index]() {
+              run_stage(index);
+              invoked_.fetch_add(1, std::memory_order_release);
+              invoked_.notify_all();
+            }
+          );
+        }
+        scheduled_.fetch_add(1, std::memory_order_relaxed);
+        contracts[index].schedule();
+      }
+
+      void wait_for_contracts() {
+        while (invoked_.load(std::memory_order_acquire) < scheduled_.load(std::memory_order_acquire)) {
+          auto seen = invoked_.load(std::memory_order_acquire);
+          if (seen >= scheduled_.load(std::memory_order_acquire)) {
+            break;
+          }
+          auto &executor = Executor::get();
+          if (executor.waiter_should_help()) {
+            executor.help();
+          } else {
+            invoked_.wait(seen);
+          }
+        }
+      }
+
       void update_object() override final {
         this->completion_flag.clear();
         failed_.store(false, std::memory_order_relaxed);
         exception_ = nullptr;
+        next_stage_.store(0, std::memory_order_relaxed);
+        scheduled_.store(0, std::memory_order_relaxed);
+        invoked_.store(0, std::memory_order_relaxed);
+        for (auto &claimed : claimed_) {
+          claimed.store(false, std::memory_order_relaxed);
+        }
         _object = std::make_unique<VariantT>(_getter());
       }
 
       TaskBase<ResultT> & schedule() override final {
         update_object();
-        this->contracts.front().schedule();
+        schedule_stage(0);
         return *this;
       }
 
       TaskBase<ResultT> & wait() override final {
-        Executor::wait_for(this->completion_flag);
+        Executor::wait_for(this->completion_flag, [this] { return try_advance(); });
+        wait_for_contracts();
         rethrow_if_failed();
         return *this;
       }
@@ -140,6 +215,9 @@ namespace mr::detail {
       FunctionWrapper<InputT(void)> _getter = [this]() -> InputT { return _initial; };
 
       std::array<Contract, size> contracts {};
+      std::array<FunctionWrapper<void()>, size> stage_fns {};
+      std::array<std::atomic<bool>, size> claimed_ {};
+      std::atomic<std::size_t> invoked_{0};
 
       InputT _input;
       std::unique_ptr<ResultT> _object = std::make_unique<ResultT>();
@@ -187,12 +265,58 @@ namespace mr::detail {
         }
       }
 
+      bool run_stage(std::size_t index) {
+        if (claimed_[index].exchange(true, std::memory_order_acq_rel)) {
+          return false;
+        }
+        stage_fns[index]();
+        return true;
+      }
+
+      bool try_advance() {
+        for (std::size_t index = 0; index < size; ++index) {
+          if (!claimed_[index].load(std::memory_order_acquire) && run_stage(index)) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      void schedule_stage(std::size_t index) {
+        if (!contracts[index]) {
+          contracts[index] = Executor::get().group.create_contract(
+            [this, index]() {
+              run_stage(index);
+              invoked_.fetch_add(1, std::memory_order_release);
+              invoked_.notify_all();
+            }
+          );
+        }
+        contracts[index].schedule();
+      }
+
+      void wait_for_contracts() {
+        while (invoked_.load(std::memory_order_acquire) < size) {
+          auto seen = invoked_.load(std::memory_order_acquire);
+          if (seen >= size) {
+            break;
+          }
+          auto &executor = Executor::get();
+          if (executor.waiter_should_help()) {
+            executor.help();
+          } else {
+            invoked_.wait(seen);
+          }
+        }
+      }
+
       void update_object() override final {
         _input = _getter();
       }
 
       TaskBase<ResultT> & wait() override final {
-        Executor::wait_for(this->completion_flag);
+        Executor::wait_for(this->completion_flag, [this] { return try_advance(); });
+        wait_for_contracts();
         rethrow_if_failed();
         return *this;
       }
@@ -202,9 +326,13 @@ namespace mr::detail {
         failed_.store(false, std::memory_order_relaxed);
         exception_ = nullptr;
         pending_.store(size, std::memory_order_relaxed);
+        invoked_.store(0, std::memory_order_relaxed);
+        for (auto &claimed : claimed_) {
+          claimed.store(false, std::memory_order_relaxed);
+        }
         update_object();
-        for (auto &c : contracts) {
-          c.schedule();
+        for (std::size_t index = 0; index < size; ++index) {
+          schedule_stage(index);
         }
         return *this;
       }

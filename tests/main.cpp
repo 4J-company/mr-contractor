@@ -413,6 +413,15 @@ TEST(NestedTest, DeepSequenceDoesNotDeadlockThePool) {
   EXPECT_EQ(task->execute().result(), 47);
 }
 
+TEST(SequenceTest, ReusedTaskKeepsStageResults) {
+  auto seq = Sequence {add_one, multiply_by_two};
+  auto task = mr::apply(seq, 5);
+  for (int i = 0; i < 1000; ++i) {
+    task->schedule().wait();
+    EXPECT_EQ(task->result(), 12);
+  }
+}
+
 TEST(ExceptionTest, SequenceStagePropagates) {
   auto seq = Sequence {
     [](int) -> int { throw std::runtime_error("sequence stage failed"); }

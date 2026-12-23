@@ -44,8 +44,15 @@ namespace mr {
       return in_worker_ || threads.empty();
     }
 
-    static void wait_for(std::atomic_flag &flag) {
+    // `advance` may run a stage of the task being awaited. It must not run
+    // unrelated queued contracts: an external waiter can be holding a lock
+    // that some other stage needs.
+    template <typename Advance>
+    static void wait_for(std::atomic_flag &flag, Advance &&advance) {
       while (!flag.test(std::memory_order_acquire)) {
+        if (advance()) {
+          continue;
+        }
         auto &executor = get();
         if (executor.waiter_should_help()) {
           executor.help();
