@@ -183,6 +183,35 @@ if (EXISTS "${_mr_contractor_work_contract_blocking}")
   endif()
 endif()
 
+# MSVC rejects the out-of-line select definitions in signal_tree.h with C2244.
+# The member declarations constrain node_traits without a namespace, while the
+# definitions name bcpp::concurrency::node_traits. GCC and Clang treat those
+# constraints as the same. Qualify the declarations so MSVC can match them.
+set(_mr_contractor_work_contract_signal_tree
+  "${work_contract_SOURCE_DIR}/src/library/signal_tree/signal_tree.h")
+if (MSVC AND EXISTS "${_mr_contractor_work_contract_signal_tree}")
+  file(READ "${_mr_contractor_work_contract_signal_tree}" _mr_contractor_work_contract_signal_tree_src)
+  string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_signal_tree_src "${_mr_contractor_work_contract_signal_tree_src}")
+  if (_mr_contractor_work_contract_signal_tree_src MATCHES "requires node_traits<current_level>::is_leaf")
+    _mr_contractor_patch_fetched_file(
+      "${_mr_contractor_work_contract_signal_tree}"
+      "        requires node_traits<current_level>::is_leaf"
+      "        requires bcpp::concurrency::node_traits<current_level>::is_leaf"
+      ON)
+    _mr_contractor_patch_fetched_file(
+      "${_mr_contractor_work_contract_signal_tree}"
+      "        requires (not node_traits<current_level>::is_leaf)"
+      "        requires (not bcpp::concurrency::node_traits<current_level>::is_leaf)"
+      ON)
+    file(READ "${_mr_contractor_work_contract_signal_tree}" _mr_contractor_work_contract_signal_tree_check)
+    string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_signal_tree_check "${_mr_contractor_work_contract_signal_tree_check}")
+    if (_mr_contractor_work_contract_signal_tree_check MATCHES "requires node_traits<current_level>::is_leaf"
+        OR _mr_contractor_work_contract_signal_tree_check MATCHES "requires \\(not node_traits<current_level>::is_leaf\\)")
+      message(FATAL_ERROR "Failed to qualify work_contract signal_tree select constraints for MSVC")
+    endif()
+  endif()
+endif()
+
 CPMAddPackage("gh:4J-company/function47#master")
 
 if (NOT TARGET mp)
