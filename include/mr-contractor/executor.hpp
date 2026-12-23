@@ -35,7 +35,10 @@ namespace mr {
     // External waiters must not help: they can be holding a lock that a queued
     // stage needs, and running that stage here would deadlock the caller.
     void help() {
-      if (group.execute_next_contract() == std::uint64_t(-1)) {
+      // The synced work_contract returns false when no contract ran. The
+      // previous library returned ~0 for that case, and a bool never equals
+      // that sentinel, so an idle helper would spin without yielding.
+      if (!group.execute_next_contract()) {
         std::this_thread::yield();
       }
     }

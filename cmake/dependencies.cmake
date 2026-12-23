@@ -11,8 +11,9 @@ CPMAddPackage("gh:4J-company/work_contract#main")
 # The 2025 work_contract headers need Apple Clang and libc++ fixes:
 # tree member definitions must use the class template's std::uint64_t, a
 # dependent select call needs the template keyword, and the group header
-# must include <exception> and <vector>. Newer upstream layouts do
-# not ship those files, so the patch is skipped when they are absent.
+# must include <exception> and <vector>. The synced library keeps the old
+# include path as a wrapper and already includes those headers itself, so
+# the patch runs only when the 2025 files are present.
 # Only rewrite a fetched copy. A developer checkout supplied through
 # CPM_work_contract_SOURCE is left untouched. Configuration fails only
 # when this toolchain cannot compile the unpatched checkout.
@@ -111,7 +112,11 @@ set(_mr_contractor_work_contract_group
 if (EXISTS "${_mr_contractor_work_contract_group}")
   file(READ "${_mr_contractor_work_contract_group}" _mr_contractor_work_contract_group_src)
   string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_group_src "${_mr_contractor_work_contract_group_src}")
-  if (NOT _mr_contractor_work_contract_group_src MATCHES "#include <exception>")
+  # The synced library keeps this path as a wrapper. The implementation header
+  # already includes <exception> and <vector>. Only the 2025 header needs the
+  # includes added, and that header is the one that includes <bit>.
+  if (_mr_contractor_work_contract_group_src MATCHES "#include <bit>"
+      AND NOT _mr_contractor_work_contract_group_src MATCHES "#include <exception>")
     _mr_contractor_patch_fetched_file(
       "${_mr_contractor_work_contract_group}"
       "#include <bit>"
