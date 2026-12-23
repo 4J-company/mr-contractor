@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <vector>
 #include <thread>
 
@@ -31,19 +32,39 @@ namespace mr {
     // A nested task waits on the thread that is running its parent. That thread
     // has to keep executing contracts, or a deep nest can occupy every worker
     // and leave the leaf contracts with nobody to run them.
+    // External waiters must not help: they can be holding a lock that a queued
+    // stage needs, and running that stage here would deadlock the caller.
     void help() {
       if (group.execute_next_contract() == std::uint64_t(-1)) {
         std::this_thread::yield();
       }
     }
 
+    bool waiter_should_help() const noexcept {
+      return in_worker_ || threads.empty();
+    }
+
+    static void wait_for(std::atomic_flag &flag) {
+      while (!flag.test(std::memory_order_acquire)) {
+        auto &executor = get();
+        if (executor.waiter_should_help()) {
+          executor.help();
+        } else {
+          flag.wait(false);
+        }
+      }
+    }
+
   private:
+    inline static thread_local bool in_worker_ = false;
+
     void resize(int n) {
       threads.clear();
       threads.resize(n);
       for (int i = 0; i < n; i++) {
         threads[i] = std::jthread(
           [this](const auto &token) {
+            in_worker_ = true;
             while (not token.stop_requested()) {
               group.execute_next_contract();
             }
@@ -57,4 +78,3 @@ namespace mr {
     }
   };
 }
-

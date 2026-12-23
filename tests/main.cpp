@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -410,6 +411,68 @@ TEST(NestedTest, DeepSequenceDoesNotDeadlockThePool) {
 
   auto task = mr::apply(depth16, 0);
   EXPECT_EQ(task->execute().result(), 47);
+}
+
+TEST(ExceptionTest, SequenceStagePropagates) {
+  auto seq = Sequence {
+    [](int) -> int { throw std::runtime_error("sequence stage failed"); }
+  };
+  auto task = mr::apply(seq, 1);
+  EXPECT_THROW(task->schedule().wait(), std::runtime_error);
+}
+
+TEST(ExceptionTest, ParallelStagePropagates) {
+  auto par = Parallel {
+    [](int) -> int { throw std::runtime_error("parallel stage failed"); },
+    multiply_by_two
+  };
+  auto task = mr::apply(par, std::tuple{1, 2});
+  EXPECT_THROW(task->schedule().wait(), std::runtime_error);
+}
+
+TEST(ExceptionTest, ParallelStagesMayFailTogether) {
+  auto par = Parallel {
+    [](int) -> int { throw std::runtime_error("left"); },
+    [](int) -> int { throw std::runtime_error("right"); }
+  };
+  auto task = mr::apply(par, std::tuple{1, 2});
+  EXPECT_THROW(task->schedule().wait(), std::runtime_error);
+}
+
+TEST(WaitTest, ExternalWaitDoesNotRunUnrelatedBlockingWork) {
+  std::mutex mutex;
+  std::atomic<bool> release_worker{false};
+  std::atomic<bool> unrelated_started{false};
+
+  auto blocker = Sequence {
+    [&](int value) {
+      while (!release_worker.load()) {
+        std::this_thread::yield();
+      }
+      return value;
+    }
+  };
+  auto blocked = mr::apply(blocker, 1);
+  blocked->schedule();
+
+  std::unique_lock lock(mutex);
+  auto unrelated = Sequence {
+    [&](int value) {
+      unrelated_started.store(true);
+      std::lock_guard unrelated_lock(mutex);
+      return value;
+    }
+  };
+  auto unrelated_task = mr::apply(unrelated, 2);
+  unrelated_task->schedule();
+
+  release_worker.store(true);
+  blocked->wait();
+  EXPECT_EQ(blocked->result(), 1);
+  lock.unlock();
+  unrelated_task->wait();
+  EXPECT_EQ(unrelated_task->result(), 2);
+  EXPECT_TRUE(unrelated_started.load());
 }
 
 TEST(NestedTest, DeepParallelDoesNotDeadlockThePool) {

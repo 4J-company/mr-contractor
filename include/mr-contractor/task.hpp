@@ -1,8 +1,8 @@
 #pragma once
 
 #include <atomic>
-#include <barrier>
 #include <cstddef>
+#include <exception>
 #include <memory>
 
 #include "mr-contractor/def.hpp"
@@ -42,6 +42,8 @@ namespace mr::detail {
       std::array<Contract, size> contracts {};
 
       std::atomic_flag completion_flag{};
+      std::atomic<bool> failed_{false};
+      std::exception_ptr exception_{};
 
       SeqTaskImpl() = default;
       ~SeqTaskImpl() override = default;
@@ -62,8 +64,11 @@ namespace mr::detail {
         , _getter(std::move(other._getter))
         , _object(std::move(other._object))
         , contracts(std::move(other.contracts))
-        , completion_flag(other.completion_flag.test()) {
+        , completion_flag(other.completion_flag.test())
+        , failed_(other.failed_.load())
+        , exception_(std::move(other.exception_)) {
           other.completion_flag.clear();
+          other.failed_.store(false);
       }
       SeqTaskImpl& operator=(SeqTaskImpl&& other) noexcept {
         if (this != &other) {
@@ -78,12 +83,29 @@ namespace mr::detail {
             completion_flag.clear();
           }
           other.completion_flag.clear();
+          failed_.store(other.failed_.load());
+          other.failed_.store(false);
+          exception_ = std::move(other.exception_);
         }
         return *this;
       }
 
+      void store_exception(std::exception_ptr error) {
+        if (!failed_.exchange(true, std::memory_order_relaxed)) {
+          exception_ = std::move(error);
+        }
+      }
+
+      void rethrow_if_failed() {
+        if (failed_.load(std::memory_order_acquire)) {
+          std::rethrow_exception(exception_);
+        }
+      }
+
       void update_object() override final {
         this->completion_flag.clear();
+        failed_.store(false, std::memory_order_relaxed);
+        exception_ = nullptr;
         _object = std::make_unique<VariantT>(_getter());
       }
 
@@ -94,13 +116,13 @@ namespace mr::detail {
       }
 
       TaskBase<ResultT> & wait() override final {
-        while (!this->completion_flag.test(std::memory_order_acquire)) {
-          Executor::get().help();
-        }
+        Executor::wait_for(this->completion_flag);
+        rethrow_if_failed();
         return *this;
       }
 
       [[nodiscard]] ResultT result() override final {
+        rethrow_if_failed();
         auto &v = *_object.get();
         auto &r = std::get<ResultT>(v);
 
@@ -116,20 +138,15 @@ namespace mr::detail {
       InputT _initial;
 
       FunctionWrapper<InputT(void)> _getter = [this]() -> InputT { return _initial; };
-      FunctionWrapper<void(void) noexcept> _on_finish = [this]() noexcept {
-        this->completion_flag.test_and_set(std::memory_order_release);
-        this->completion_flag.notify_one();
-      };
 
       std::array<Contract, size> contracts {};
 
       InputT _input;
       std::unique_ptr<ResultT> _object = std::make_unique<ResultT>();
       std::atomic_flag completion_flag{};
-      std::barrier<FunctionView<void() noexcept>> _barrier {
-        size,
-        FunctionView<void(void) noexcept>(_on_finish)
-      };
+      std::atomic<std::size_t> pending_{size};
+      std::atomic<bool> failed_{false};
+      std::exception_ptr exception_{};
 
       ParTaskImpl() = default;
       ~ParTaskImpl() override = default;
@@ -147,19 +164,44 @@ namespace mr::detail {
         : _getter(std::move(getter))
       {}
 
+      void store_exception(std::exception_ptr error) {
+        if (!failed_.exchange(true, std::memory_order_relaxed)) {
+          exception_ = std::move(error);
+        }
+      }
+
+      void rethrow_if_failed() {
+        if (failed_.load(std::memory_order_acquire)) {
+          std::rethrow_exception(exception_);
+        }
+      }
+
+      // The last stage publishes completion as its final access to the task.
+      // A barrier completion callback would publish the flag while arrive()
+      // still has to update the barrier, so a waiter could return and reuse
+      // or destroy the task during that later access.
+      void finish_stage() {
+        if (pending_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+          completion_flag.test_and_set(std::memory_order_release);
+          completion_flag.notify_one();
+        }
+      }
+
       void update_object() override final {
         _input = _getter();
       }
 
       TaskBase<ResultT> & wait() override final {
-        while (!this->completion_flag.test(std::memory_order_acquire)) {
-          Executor::get().help();
-        }
+        Executor::wait_for(this->completion_flag);
+        rethrow_if_failed();
         return *this;
       }
 
       TaskBase<ResultT> & schedule() override final {
         this->completion_flag.clear();
+        failed_.store(false, std::memory_order_relaxed);
+        exception_ = nullptr;
+        pending_.store(size, std::memory_order_relaxed);
         update_object();
         for (auto &c : contracts) {
           c.schedule();
@@ -168,6 +210,7 @@ namespace mr::detail {
       }
 
       [[nodiscard]] ResultT result() override final {
+        rethrow_if_failed();
         ResultT &r = *_object.get();
         return std::move(r);
       }

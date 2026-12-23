@@ -17,10 +17,19 @@ namespace mr::detail {
     inline void add(InstanceOf<SeqTaskImpl> auto &task, FunctionView<OutputT(InputT)> stage) {
       auto contract = Executor::get().group.create_contract(
         [&task, stage]() mutable {
-          if constexpr (std::is_same_v<InputT, void>) {
-            task._object->template emplace<OutputT>(stage());
-          } else {
-            task._object->template emplace<OutputT>(stage(std::move(std::get<InputT>(*task._object.get()))));
+          try {
+            if constexpr (std::is_same_v<InputT, void>) {
+              task._object->template emplace<OutputT>(stage());
+            } else {
+              task._object->template emplace<OutputT>(stage(std::move(std::get<InputT>(*task._object.get()))));
+            }
+          } catch (...) {
+            // work_contract's default handler swallows the exception. Record it,
+            // publish completion, and let wait() rethrow after the task is idle.
+            task.store_exception(std::current_exception());
+            task.completion_flag.test_and_set(std::memory_order_release);
+            task.completion_flag.notify_one();
+            return;
           }
 
           if constexpr (I < std::remove_reference_t<decltype(task)>::size - 1) {
@@ -40,9 +49,15 @@ namespace mr::detail {
     inline void add(InstanceOf<ParTaskImpl> auto &task, FunctionView<OutputT(InputT)> stage) {
       auto contract = Executor::get().group.create_contract(
         [&task, stage]() mutable {
-          std::get<I>(*task._object.get()) = stage(std::move(std::get<I>(task._input)));
+          try {
+            std::get<I>(*task._object.get()) = stage(std::move(std::get<I>(task._input)));
+          } catch (...) {
+            // Sibling stages still have to finish. The last one publishes
+            // completion, and wait() rethrows the stored exception.
+            task.store_exception(std::current_exception());
+          }
 
-          [[maybe_unused]] auto _ = task._barrier.arrive();
+          task.finish_stage();
         }
       );
 
