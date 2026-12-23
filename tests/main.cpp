@@ -422,6 +422,20 @@ TEST(SequenceTest, ReusedTaskKeepsStageResults) {
   }
 }
 
+TEST(SequenceTest, WorkerStageIsNotRunTwice) {
+  auto seq = Sequence {add_one, multiply_by_two};
+  for (int i = 0; i < 200; ++i) {
+    auto task = mr::apply(seq, 5);
+    task->schedule();
+    // Let a worker finish the first stage before this thread waits. The waiter
+    // can then run the second stage before that worker schedules it.
+    std::this_thread::sleep_for(1ms);
+    task->wait();
+    std::this_thread::sleep_for(1ms);
+    EXPECT_EQ(task->result(), 12);
+  }
+}
+
 TEST(SequenceTest, DestroyAfterWait) {
   auto seq = Sequence {add_one, multiply_by_two};
   for (int i = 0; i < 1000; ++i) {

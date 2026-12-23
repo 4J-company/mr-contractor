@@ -20,6 +20,13 @@ namespace mr::detail {
     std::atomic<int> inflight{0};
   };
 
+  template <std::size_t N>
+  void hold_stages(std::array<std::atomic<bool>, N> &claimed) {
+    for (auto &flag : claimed) {
+      flag.store(true, std::memory_order_relaxed);
+    }
+  }
+
   inline void retire_gate(CallbackGate &gate) {
     gate.alive.store(false, std::memory_order_seq_cst);
     while (auto seen = gate.inflight.load(std::memory_order_seq_cst)) {
@@ -90,7 +97,9 @@ namespace mr::detail {
       std::atomic<bool> failed_{false};
       std::exception_ptr exception_{};
 
-      SeqTaskImpl() = default;
+      SeqTaskImpl() {
+        hold_stages(claimed_);
+      }
       ~SeqTaskImpl() override {
         if (gate_) {
           retire_gate(*gate_);
@@ -102,11 +111,15 @@ namespace mr::detail {
 
       SeqTaskImpl(InputT initial)
         : _initial(std::move(initial))
-      {}
+      {
+        hold_stages(claimed_);
+      }
 
       SeqTaskImpl(FunctionWrapper<InputT()> getter)
         : _getter(std::move(getter))
-      {}
+      {
+        hold_stages(claimed_);
+      }
 
       SeqTaskImpl(const SeqTaskImpl&) = delete;
       SeqTaskImpl& operator=(const SeqTaskImpl&) = delete;
@@ -186,10 +199,9 @@ namespace mr::detail {
         return run_stage(index);
       }
 
-      // The previous stage stays claimed until this schedule has rebuilt the
-      // task object. A contract left queued from the last wait then observes
-      // the claim and returns, or runs this schedule if the claim was already
-      // cleared and its invocation is the one this schedule is waiting on.
+      // Stages start claimed, so a waiter cannot run the next stage until this
+      // schedule clears that claim. Clearing the claim after the stage has
+      // already run would let the stage run a second time.
       void schedule_stage(std::size_t index) {
         if (!contracts[index]) {
           contracts[index] = make_contract(
@@ -258,7 +270,9 @@ namespace mr::detail {
       std::atomic<bool> failed_{false};
       std::exception_ptr exception_{};
 
-      ParTaskImpl() = default;
+      ParTaskImpl() {
+        hold_stages(claimed_);
+      }
       ~ParTaskImpl() override {
         if (gate_) {
           retire_gate(*gate_);
@@ -275,11 +289,15 @@ namespace mr::detail {
 
       ParTaskImpl(InputT initial)
         : _initial(std::move(initial))
-      {}
+      {
+        hold_stages(claimed_);
+      }
 
       ParTaskImpl(FunctionWrapper<InputT(void)> getter)
         : _getter(std::move(getter))
-      {}
+      {
+        hold_stages(claimed_);
+      }
 
       void store_exception(std::exception_ptr error) {
         if (!failed_.exchange(true, std::memory_order_relaxed)) {
