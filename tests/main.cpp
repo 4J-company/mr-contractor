@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -94,7 +95,7 @@ TEST(CompositeTest, Decomposition) {
     }
   };
 
-  auto result = apply(task, 5)->execute().result();
+  auto result = mr::apply(task, 5)->execute().result();
   EXPECT_EQ(result, "6 @ 5.000000"s);
 }
 
@@ -118,10 +119,10 @@ TEST(ReferenceTest, Sequence) {
   EXPECT_EQ(lambda_res, 47);
 
   // test using subsequence
-  auto subres = apply(seq1, 0)->execute().result();
+  auto subres = mr::apply(seq1, 0)->execute().result();
   EXPECT_EQ(subres, 0 + 47);
 
-  auto result = apply(task, 0)->execute().result();
+  auto result = mr::apply(task, 0)->execute().result();
   EXPECT_EQ(result, 0 + 47 + 102 + 30 + 10);
 }
 
@@ -188,7 +189,7 @@ bool wait_until(Predicate &&predicate, std::chrono::milliseconds timeout = std::
 
 TEST(ReloadableTest, InitialObjectVisibleInFrame) {
   auto load = Sequence { [](int version) { return version; } };
-  Reloadable<int> asset(apply(load, 7));
+  Reloadable<int> asset(mr::apply(load, 7));
 
   auto frame = asset.begin_frame();
   EXPECT_EQ(frame.get(), 7);
@@ -197,7 +198,7 @@ TEST(ReloadableTest, InitialObjectVisibleInFrame) {
 TEST(ReloadableTest, ReloadDoesNotChangeOpenFrame) {
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return version.load(); } };
-  Reloadable<int> asset(apply(load, 0));
+  Reloadable<int> asset(mr::apply(load, 0));
 
   auto frame = asset.begin_frame();
   EXPECT_EQ(frame.get(), 1);
@@ -218,7 +219,7 @@ TEST(ReloadableTest, ReloadDoesNotChangeOpenFrame) {
 TEST(ReloadableTest, UpdatePublishesForNextFrame) {
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return version.load(); } };
-  Reloadable<int> asset(apply(load, 0));
+  Reloadable<int> asset(mr::apply(load, 0));
 
   version.store(2);
   asset.reload();
@@ -232,7 +233,7 @@ TEST(ReloadableTest, UpdatePublishesForNextFrame) {
 TEST(ReloadableTest, OverlappedFramesKeepTheirSnapshots) {
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return version.load(); } };
-  Reloadable<int> asset(apply(load, 0));
+  Reloadable<int> asset(mr::apply(load, 0));
 
   auto first = asset.begin_frame();
   auto second = asset.begin_frame();
@@ -255,7 +256,7 @@ TEST(ReloadableTest, RetiredObjectDestroyedAfterObservingFramesEnd) {
   TrackedAsset::alive.store(0);
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return TrackedAsset{version.load()}; } };
-  Reloadable<TrackedAsset> asset(apply(load, 0));
+  Reloadable<TrackedAsset> asset(mr::apply(load, 0));
   EXPECT_EQ(TrackedAsset::alive.load(), 1);
 
   auto first = asset.begin_frame();
@@ -281,7 +282,7 @@ TEST(ReloadableTest, RetiredObjectSurvivesUntilLastObserverEnds) {
   TrackedAsset::alive.store(0);
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return TrackedAsset{version.load()}; } };
-  Reloadable<TrackedAsset> asset(apply(load, 0));
+  Reloadable<TrackedAsset> asset(mr::apply(load, 0));
 
   {
     auto first = asset.begin_frame();
@@ -312,7 +313,7 @@ TEST(ReloadableTest, GetterFailureKeepsPublishedObjectAndAllowsReload) {
   std::atomic<bool> fail{false};
   std::atomic<int> version{1};
   auto load = Sequence { [](int value) { return value; } };
-  Reloadable<int> asset(apply(load, FunctionWrapper<int()>{[&] {
+  Reloadable<int> asset(mr::apply(load, FunctionWrapper<int()>{[&] {
     if (fail.load()) {
       throw std::runtime_error("getter failed");
     }
@@ -352,7 +353,7 @@ TEST(ReloadableTest, GetterFailureKeepsPublishedObjectAndAllowsReload) {
 TEST(ReloadableTest, DeferredUpdatePublishesAfterTwoFailedAttempts) {
   std::atomic<int> version{1};
   auto load = Sequence { [&](int) { return version.load(); } };
-  Reloadable<int, DeferredUpdate> asset(apply(load, 0));
+  Reloadable<int, DeferredUpdate> asset(mr::apply(load, 0));
 
   auto held = asset.begin_frame();
   version.store(2);
@@ -381,7 +382,7 @@ TEST(ReloadableTest, DeferredUpdatePublishesAfterTwoFailedAttempts) {
 
 TEST(ReloadableTest, ConcurrentFramesReadLiveObject) {
   auto load = Sequence { [](int version) { return version; } };
-  Reloadable<int> asset(apply(load, 11));
+  Reloadable<int> asset(mr::apply(load, 11));
 
   std::atomic<int> failures{0};
   std::vector<std::thread> threads;
@@ -399,4 +400,215 @@ TEST(ReloadableTest, ConcurrentFramesReadLiveObject) {
     thread.join();
   }
   EXPECT_EQ(failures.load(), 0);
+}
+
+TEST(NestedTest, DeepSequenceDoesNotDeadlockThePool) {
+  auto leaf = mr::Sequence { [](int) -> int { return 47; } };
+  auto depth2 = mr::Sequence { std::ref(leaf), std::ref(leaf) };
+  auto depth4 = mr::Sequence { std::ref(depth2), std::ref(depth2) };
+  auto depth8 = mr::Sequence { std::ref(depth4), std::ref(depth4) };
+  auto depth16 = mr::Sequence { std::ref(depth8), std::ref(depth8) };
+
+  auto task = mr::apply(depth16, 0);
+  EXPECT_EQ(task->execute().result(), 47);
+}
+
+TEST(SequenceTest, ReusedTaskKeepsStageResults) {
+  auto seq = Sequence {add_one, multiply_by_two};
+  auto task = mr::apply(seq, 5);
+  for (int i = 0; i < 1000; ++i) {
+    task->schedule().wait();
+    EXPECT_EQ(task->result(), 12);
+  }
+}
+
+TEST(SequenceTest, WorkerStageIsNotRunTwice) {
+  auto seq = Sequence {add_one, multiply_by_two};
+  for (int i = 0; i < 200; ++i) {
+    auto task = mr::apply(seq, 5);
+    task->schedule();
+    // Let a worker finish the first stage before this thread waits. The waiter
+    // can then run the second stage before that worker schedules it.
+    std::this_thread::sleep_for(1ms);
+    task->wait();
+    std::this_thread::sleep_for(1ms);
+    EXPECT_EQ(task->result(), 12);
+  }
+}
+
+TEST(SequenceTest, DestroyAfterWait) {
+  auto seq = Sequence {add_one, multiply_by_two};
+  for (int i = 0; i < 1000; ++i) {
+    auto task = mr::apply(seq, 5);
+    task->schedule().wait();
+    EXPECT_EQ(task->result(), 12);
+  }
+}
+
+TEST(ParallelTest, DestroyAfterWait) {
+  auto par = Parallel {add_one, multiply_by_two};
+  for (int i = 0; i < 1000; ++i) {
+    auto task = mr::apply(par, std::tuple{1, 2});
+    task->schedule().wait();
+    EXPECT_EQ(task->result(), std::tuple(2, 4));
+  }
+}
+
+TEST(ExceptionTest, SequenceStagePropagates) {
+  auto seq = Sequence {
+    [](int) -> int { throw std::runtime_error("sequence stage failed"); }
+  };
+  auto task = mr::apply(seq, 1);
+  EXPECT_THROW(task->schedule().wait(), std::runtime_error);
+}
+
+TEST(ExceptionTest, ParallelStagePropagates) {
+  auto par = Parallel {
+    [](int) -> int { throw std::runtime_error("parallel stage failed"); },
+    multiply_by_two
+  };
+  auto task = mr::apply(par, std::tuple{1, 2});
+  EXPECT_THROW(task->schedule().wait(), std::runtime_error);
+}
+
+TEST(ExceptionTest, ParallelStagesMayFailTogether) {
+  auto par = Parallel {
+    [](int) -> int { throw std::runtime_error("left"); },
+    [](int) -> int { throw std::runtime_error("right"); }
+  };
+  auto task = mr::apply(par, std::tuple{1, 2});
+  EXPECT_THROW(task->schedule().wait(), std::runtime_error);
+}
+
+TEST(WaitTest, ExternalWaitDoesNotRunUnrelatedBlockingWork) {
+  auto &executor = mr::Executor::get();
+  int const previous_threads = executor.thread_count();
+  struct RestoreThreads {
+    mr::Executor &executor;
+    int previous;
+    ~RestoreThreads() { executor.thread_count(previous); }
+  } restore{executor, previous_threads};
+  executor.thread_count(1);
+
+  std::mutex mutex;
+  std::atomic<bool> worker_entered{false};
+  std::atomic<bool> release_worker{false};
+  std::atomic<bool> unrelated_started{false};
+
+  auto blocker = Sequence {
+    [&](int value) {
+      worker_entered.store(true);
+      while (!release_worker.load()) {
+        std::this_thread::yield();
+      }
+      return value;
+    }
+  };
+  auto blocked = mr::apply(blocker, 1);
+  blocked->schedule();
+  while (!worker_entered.load()) {
+    std::this_thread::yield();
+  }
+
+  std::unique_lock lock(mutex);
+  auto unrelated = Sequence {
+    [&](int value) {
+      unrelated_started.store(true);
+      std::lock_guard unrelated_lock(mutex);
+      return value;
+    }
+  };
+  auto unrelated_task = mr::apply(unrelated, 2);
+  unrelated_task->schedule();
+
+  auto ready = Sequence {
+    [](int value) { return value; }
+  };
+  auto ready_task = mr::apply(ready, 3);
+  ready_task->schedule();
+
+  std::atomic<bool> ready_finished{false};
+  std::jthread waiter([&] {
+    ready_task->wait();
+    ready_finished.store(true);
+  });
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!ready_finished.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  if (!ready_finished.load()) {
+    release_worker.store(true);
+    lock.unlock();
+    FAIL() << "external wait did not finish while unrelated work stayed queued";
+    return;
+  }
+  EXPECT_EQ(ready_task->result(), 3);
+  EXPECT_FALSE(unrelated_started.load());
+
+  release_worker.store(true);
+  blocked->wait();
+  EXPECT_EQ(blocked->result(), 1);
+  lock.unlock();
+  unrelated_task->wait();
+  EXPECT_EQ(unrelated_task->result(), 2);
+  EXPECT_TRUE(unrelated_started.load());
+}
+
+TEST(CapacityTest, ZeroWorkerExecutorReclaimsReleasedContracts) {
+  auto &executor = mr::Executor::get();
+  int const previous_threads = executor.thread_count();
+  struct RestoreThreads {
+    mr::Executor &executor;
+    int previous;
+    ~RestoreThreads() { executor.thread_count(previous); }
+  } restore{executor, previous_threads};
+  executor.thread_count(0);
+  auto sequence = mr::Sequence{[](int value) { return value + 1; }};
+  for (int i = 0; i < 600; ++i) {
+    auto task = mr::apply(sequence, i);
+    task->schedule().wait();
+    EXPECT_EQ(task->result(), i + 1);
+  }
+}
+
+TEST(CapacityTest, LiveTasksThatFillTheGroupMakeScheduleThrow) {
+  auto sequence = mr::Sequence{[](int value) { return value; }};
+  std::vector<decltype(mr::apply(sequence, 1))> live;
+  live.reserve(512);
+  for (int i = 0; i < 512; ++i) {
+    auto task = mr::apply(sequence, i);
+    task->schedule();
+    live.push_back(std::move(task));
+  }
+  auto extra = mr::apply(sequence, 0);
+  EXPECT_THROW(extra->schedule(), std::runtime_error);
+  live.clear();
+}
+
+TEST(CapacityTest, FullGroupDuringSequenceChainPublishesFailure) {
+  auto identity = mr::Sequence{[](int value) { return value; }};
+  std::vector<decltype(mr::apply(identity, 1))> live;
+  live.reserve(511);
+  for (int i = 0; i < 511; ++i) {
+    auto task = mr::apply(identity, i);
+    task->schedule();
+    live.push_back(std::move(task));
+  }
+  auto sequence = mr::Sequence {
+    [](int value) { return value; },
+    [](int value) { return value + 1; }
+  };
+  auto task = mr::apply(sequence, 1);
+  EXPECT_THROW(task->schedule().wait(), std::runtime_error);
+  live.clear();
+}
+
+TEST(NestedTest, DeepParallelDoesNotDeadlockThePool) {
+  auto leaf = mr::Sequence { [](int value) -> int { return value + 1; } };
+  auto depth2 = mr::Sequence { std::ref(leaf), std::ref(leaf) };
+  auto depth4 = mr::Sequence { std::ref(depth2), std::ref(depth2) };
+  auto nested = mr::Parallel { std::ref(depth4), std::ref(depth4), std::ref(depth4), std::ref(depth4) };
+
+  auto task = mr::apply(nested, std::make_tuple(0, 0, 0, 0));
+  EXPECT_EQ(task->execute().result(), std::make_tuple(4, 4, 4, 4));
 }
