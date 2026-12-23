@@ -2,9 +2,11 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -34,25 +36,41 @@ namespace mr::detail {
     }
   }
 
-  // A released slot stays occupied until a worker runs the release. Nested
-  // tasks are created and destroyed on every stage, so the destructor must
-  // not wait for that release. If the group is momentarily full, creation
-  // waits until a slot comes back. An external thread only yields: running
-  // an unrelated contract here could deadlock a caller that holds a lock.
+  // A released slot stays occupied until the release runs. Nested tasks are
+  // created and destroyed on every stage, so the destructor must not wait for
+  // that release. If the group is momentarily full, creation waits until a
+  // slot comes back. An external thread only yields while workers are running:
+  // running an unrelated contract here could deadlock a caller that holds a
+  // lock. With no workers, this thread is the only one that can reclaim a
+  // released slot, so it runs the queued release itself. If the queue is empty
+  // and the group is still full, live tasks hold the slots and creation throws.
   template <typename Work>
   Contract make_contract(Work &&work) {
     auto &executor = Executor::get();
+    auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     for (;;) {
       if (auto contract = executor.group.create_contract(std::forward<Work>(work))) {
         return contract;
       }
       if (!Executor::workers_running()) {
-        return {};
+        if (!executor.group.execute_next_contract()) {
+          if (auto contract = executor.group.create_contract(std::forward<Work>(work))) {
+            return contract;
+          }
+          throw std::runtime_error("mr-contractor: work contract group is full");
+        }
+        continue;
       }
       if (executor.waiter_should_help()) {
         executor.help();
       } else {
         std::this_thread::yield();
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        if (auto contract = executor.group.create_contract(std::forward<Work>(work))) {
+          return contract;
+        }
+        throw std::runtime_error("mr-contractor: work contract group is full");
       }
     }
   }

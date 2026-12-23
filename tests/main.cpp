@@ -481,12 +481,23 @@ TEST(ExceptionTest, ParallelStagesMayFailTogether) {
 }
 
 TEST(WaitTest, ExternalWaitDoesNotRunUnrelatedBlockingWork) {
+  auto &executor = mr::Executor::get();
+  int const previous_threads = executor.thread_count();
+  struct RestoreThreads {
+    mr::Executor &executor;
+    int previous;
+    ~RestoreThreads() { executor.thread_count(previous); }
+  } restore{executor, previous_threads};
+  executor.thread_count(1);
+
   std::mutex mutex;
+  std::atomic<bool> worker_entered{false};
   std::atomic<bool> release_worker{false};
   std::atomic<bool> unrelated_started{false};
 
   auto blocker = Sequence {
     [&](int value) {
+      worker_entered.store(true);
       while (!release_worker.load()) {
         std::this_thread::yield();
       }
@@ -495,6 +506,9 @@ TEST(WaitTest, ExternalWaitDoesNotRunUnrelatedBlockingWork) {
   };
   auto blocked = mr::apply(blocker, 1);
   blocked->schedule();
+  while (!worker_entered.load()) {
+    std::this_thread::yield();
+  }
 
   std::unique_lock lock(mutex);
   auto unrelated = Sequence {
@@ -507,6 +521,30 @@ TEST(WaitTest, ExternalWaitDoesNotRunUnrelatedBlockingWork) {
   auto unrelated_task = mr::apply(unrelated, 2);
   unrelated_task->schedule();
 
+  auto ready = Sequence {
+    [](int value) { return value; }
+  };
+  auto ready_task = mr::apply(ready, 3);
+  ready_task->schedule();
+
+  std::atomic<bool> ready_finished{false};
+  std::jthread waiter([&] {
+    ready_task->wait();
+    ready_finished.store(true);
+  });
+  auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!ready_finished.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  if (!ready_finished.load()) {
+    release_worker.store(true);
+    lock.unlock();
+    FAIL() << "external wait did not finish while unrelated work stayed queued";
+    return;
+  }
+  EXPECT_EQ(ready_task->result(), 3);
+  EXPECT_FALSE(unrelated_started.load());
+
   release_worker.store(true);
   blocked->wait();
   EXPECT_EQ(blocked->result(), 1);
@@ -514,6 +552,55 @@ TEST(WaitTest, ExternalWaitDoesNotRunUnrelatedBlockingWork) {
   unrelated_task->wait();
   EXPECT_EQ(unrelated_task->result(), 2);
   EXPECT_TRUE(unrelated_started.load());
+}
+
+TEST(CapacityTest, ZeroWorkerExecutorReclaimsReleasedContracts) {
+  auto &executor = mr::Executor::get();
+  int const previous_threads = executor.thread_count();
+  struct RestoreThreads {
+    mr::Executor &executor;
+    int previous;
+    ~RestoreThreads() { executor.thread_count(previous); }
+  } restore{executor, previous_threads};
+  executor.thread_count(0);
+  auto sequence = mr::Sequence{[](int value) { return value + 1; }};
+  for (int i = 0; i < 600; ++i) {
+    auto task = mr::apply(sequence, i);
+    task->schedule().wait();
+    EXPECT_EQ(task->result(), i + 1);
+  }
+}
+
+TEST(CapacityTest, LiveTasksThatFillTheGroupMakeScheduleThrow) {
+  auto sequence = mr::Sequence{[](int value) { return value; }};
+  std::vector<decltype(mr::apply(sequence, 1))> live;
+  live.reserve(512);
+  for (int i = 0; i < 512; ++i) {
+    auto task = mr::apply(sequence, i);
+    task->schedule();
+    live.push_back(std::move(task));
+  }
+  auto extra = mr::apply(sequence, 0);
+  EXPECT_THROW(extra->schedule(), std::runtime_error);
+  live.clear();
+}
+
+TEST(CapacityTest, FullGroupDuringSequenceChainPublishesFailure) {
+  auto identity = mr::Sequence{[](int value) { return value; }};
+  std::vector<decltype(mr::apply(identity, 1))> live;
+  live.reserve(511);
+  for (int i = 0; i < 511; ++i) {
+    auto task = mr::apply(identity, i);
+    task->schedule();
+    live.push_back(std::move(task));
+  }
+  auto sequence = mr::Sequence {
+    [](int value) { return value; },
+    [](int value) { return value + 1; }
+  };
+  auto task = mr::apply(sequence, 1);
+  EXPECT_THROW(task->schedule().wait(), std::runtime_error);
+  live.clear();
 }
 
 TEST(NestedTest, DeepParallelDoesNotDeadlockThePool) {

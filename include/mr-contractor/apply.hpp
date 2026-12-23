@@ -33,7 +33,16 @@ namespace mr::detail {
 
         if constexpr (I < std::remove_reference_t<decltype(task)>::size - 1) {
           task.next_stage_.store(I + 1, std::memory_order_release);
-          task.schedule_stage(I + 1);
+          try {
+            task.schedule_stage(I + 1);
+          } catch (...) {
+            // Successor scheduling runs outside the stage-body try. A full group
+            // or an allocation failure would otherwise leave the contract
+            // callback, and the waiter would never see completion.
+            task.store_exception(std::current_exception());
+            task.completion_flag.test_and_set(std::memory_order_release);
+            task.completion_flag.notify_one();
+          }
         } else {
           task.next_stage_.store(I + 1, std::memory_order_release);
           task.completion_flag.test_and_set(std::memory_order_release);

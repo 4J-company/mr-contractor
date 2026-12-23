@@ -22,7 +22,7 @@ check_cxx_source_compiles("
   #include <cstddef>
   #include <cstdint>
   #include <type_traits>
-  static_assert(!std::is_same_v<std::size_t, std::uint64_t>);
+  static_assert(!std::is_same<std::size_t, std::uint64_t>::value);
   int main() { return 0; }
 " _mr_contractor_size_t_differs_from_uint64)
 check_cxx_source_compiles("
@@ -141,7 +141,7 @@ if (EXISTS "${_mr_contractor_work_contract_blocking}")
   file(READ "${_mr_contractor_work_contract_blocking}" _mr_contractor_work_contract_blocking_src)
   string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_blocking_src "${_mr_contractor_work_contract_blocking_src}")
   if (_mr_contractor_work_contract_blocking_src MATCHES "#include <linux/futex.h>"
-      AND NOT _mr_contractor_work_contract_blocking_src MATCHES "MR_CONTRACTOR_PORTABLE_BLOCKING_WAIT")
+      OR _mr_contractor_work_contract_blocking_src MATCHES "MR_CONTRACTOR_PORTABLE_BLOCKING_WAIT")
     set(_mr_contractor_needs_portable_wait OFF)
     if (WIN32 OR APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
       set(_mr_contractor_needs_portable_wait ON)
@@ -192,7 +192,8 @@ set(_mr_contractor_work_contract_signal_tree
 if (MSVC AND EXISTS "${_mr_contractor_work_contract_signal_tree}")
   file(READ "${_mr_contractor_work_contract_signal_tree}" _mr_contractor_work_contract_signal_tree_src)
   string(REPLACE "\r\n" "\n" _mr_contractor_work_contract_signal_tree_src "${_mr_contractor_work_contract_signal_tree_src}")
-  if (_mr_contractor_work_contract_signal_tree_src MATCHES "requires node_traits<current_level>::is_leaf")
+  if (_mr_contractor_work_contract_signal_tree_src MATCHES "requires node_traits<current_level>::is_leaf"
+      OR _mr_contractor_work_contract_signal_tree_src MATCHES "requires bcpp::concurrency::node_traits<current_level>::is_leaf")
     _mr_contractor_patch_fetched_file(
       "${_mr_contractor_work_contract_signal_tree}"
       "        requires node_traits<current_level>::is_leaf"
